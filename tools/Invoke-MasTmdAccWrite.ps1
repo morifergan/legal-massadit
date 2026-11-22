@@ -106,7 +106,11 @@ function Parse-Date($s) {
   foreach ($f in 'yyyy-MM-dd','dd/MM/yyyy','d/M/yyyy') { $r = [datetime]::MinValue; if ([datetime]::TryParseExact($s,$f,$null,'None',[ref]$r)) { return $r } }
   throw "Bad date '$s' (use yyyy-MM-dd)"
 }
+function Assert-CaseAllowed($id) {
+  if ($script:AccEnv.AllowCases.Count -gt 0 -and ($script:AccEnv.AllowCases -notcontains [int]$id)) { throw "Case $id is not allowed in this build: writes are limited to case(s) $($script:AccEnv.AllowCases -join ', ') during the test phase." }
+}
 function Get-CaseInfo($id) {
+  Assert-CaseAllowed $id
   $r = (Q "SELECT CaseID,CustomerID,CaseNum,CaseCustName FROM tblCase WHERE CaseID=$id").Rows
   if ($r.Count -eq 0) { throw "Case $id not found" }
   $c = (Q "SELECT Pname,Lname FROM tblCustomer WHERE CustomerID=$([int]$r[0].CustomerID)").Rows
@@ -270,6 +274,7 @@ function Do-DeleteDraft {
   $r = (Q "SELECT InvoiceID,IsProduced,InvoiceNum,InvoiceTypeID FROM tblBizInvoice WHERE InvoiceID=$Id").Rows
   if ($r.Count -eq 0) { throw "Invoice $Id not found" }
   if ([bool]$r[0].IsProduced) { throw "Invoice $Id is produced: never deleted (cancel it with a credit in Legal)" }
+  $dc = (Q "SELECT CaseID FROM tblBizInvoice WHERE InvoiceID=$Id").Rows; if ($dc.Count) { Assert-CaseAllowed ([int](Nz $dc[0].CaseID 0)) }
   $mine = $false
   if (Test-Path $script:LogFile) { foreach ($ln in (Get-Content $script:LogFile -Encoding UTF8)) { if ($ln) { $o = $ln | ConvertFrom-Json; if ($o.applied -and $o.invoiceId -eq $Id) { $mine = $true } } } }
   if (-not $mine) { throw "Draft $Id was not created by this tool (not in acc-write-log.jsonl); delete it in Legal" }

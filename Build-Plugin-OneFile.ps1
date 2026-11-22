@@ -4,7 +4,7 @@
   Do NOT install it together with the Legal-Connector extension (the tools would be duplicated).
       powershell -NoProfile -File "<...>\db-tools\Build-Plugin-OneFile.ps1" [-Version 1.1.1] [-OutDir <folder>]
 #>
-param([string]$Version = '1.2.0', [string]$OutDir = (Join-Path $PSScriptRoot 'dist'), [ValidateSet('DEV','PROD')][string]$Flavor = 'DEV', [string]$DevDb = 'C:\Timin\db-tools\work\MasTmd-acc-cal.mdb')
+param([string]$Version = '1.2.0', [string]$OutDir = (Join-Path $PSScriptRoot 'dist'), [ValidateSet('DEV','PROD')][string]$Flavor = 'DEV', [string]$DevDb = 'C:\Timin\db-tools\work\MasTmd-acc-cal.mdb', [string]$AllowCases = '')
 $ErrorActionPreference = 'Stop'
 $here = $PSScriptRoot; $src = Join-Path $here 'plugin-src'
 $stage = Join-Path $OutDir '_stage-all'; if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
@@ -20,7 +20,7 @@ $pj = Get-Content "$plug\.claude-plugin\plugin.json" -Raw -Encoding UTF8 | Conve
 $pj.name = $pname; $pj.displayName = 'Legal-Massadit-All'; $pj.description = $pj.description + ' One-file variant: includes the Legal-Connector extension package.'
 [IO.File]::WriteAllText("$plug\.claude-plugin\plugin.json", ($pj | ConvertTo-Json -Depth 5), $utf8)
 # 3) the Legal-Connector extension (.mcpb) packed inside the plugin
-& (Join-Path $here 'Build-Mcpb.ps1') -Version $Version -OutDir $stage -Flavor $Flavor -DevDb $DevDb | Out-Null
+& (Join-Path $here 'Build-Mcpb.ps1') -Version $Version -OutDir $stage -Flavor $Flavor -DevDb $DevDb -AllowCases $AllowCases | Out-Null
 New-Item -ItemType Directory -Force "$plug\servers" | Out-Null
 Copy-Item (Join-Path $stage "Legal-Connector-$Version.mcpb") "$plug\servers\Legal-Connector.mcpb"
 $pj = Get-Content "$plug\.claude-plugin\plugin.json" -Raw -Encoding UTF8 | ConvertFrom-Json

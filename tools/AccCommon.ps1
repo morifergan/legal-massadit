@@ -9,7 +9,7 @@
 # The user's settings are NOT read here: Invoke-MasTmdWrite.ps1 (the one tool that owns them) hands the resolved values over with -Action AccEnv.
 # The Legal database password is built in (the same for every installation) and is never printed.
 function Get-AccEnv([string]$ScriptDir, [string]$ExplicitDb, [string]$DevDefaultDb) {
-  $e = [ordered]@{ Flavor = 'DEV-LOCAL'; Packaged = $false; Db = ''; Live = ''; Password = 'laroche'; User = 'AccTool'; Home = ''; BackupDir = ''; Keep = 10; Vat = 18; SetupRequired = $false; Banner = '' }
+  $e = [ordered]@{ Flavor = 'DEV-LOCAL'; Packaged = $false; Db = ''; Live = ''; Password = 'laroche'; User = 'AccTool'; Home = ''; BackupDir = ''; Keep = 10; Vat = 18; SetupRequired = $false; Banner = ''; AllowCases = @() }
   $flavor = $null
   $fl = Join-Path $ScriptDir 'flavor.json'
   if (Test-Path -LiteralPath $fl) { try { $flavor = Get-Content -LiteralPath $fl -Raw -Encoding UTF8 | ConvertFrom-Json } catch { $flavor = $null } }
@@ -20,6 +20,8 @@ function Get-AccEnv([string]$ScriptDir, [string]$ExplicitDb, [string]$DevDefault
     return [pscustomobject]$e
   }
   $e.Packaged = $true; $e.Flavor = "$($flavor.flavor)".ToUpper(); $e.Home = $ScriptDir
+  # test phase: writes are allowed only for these CaseIDs (empty = no restriction)
+  if ($flavor.allowCases) { $e.AllowCases = @($flavor.allowCases | ForEach-Object { [int]$_ }) }
   $wr = Join-Path $ScriptDir 'Invoke-MasTmdWrite.ps1'
   if (-not (Test-Path -LiteralPath $wr)) { $wr = Join-Path (Split-Path -Parent $ScriptDir) 'Invoke-MasTmdWrite.ps1' }
   $envJson = $null; $raw = ''
@@ -45,6 +47,7 @@ function Get-AccEnv([string]$ScriptDir, [string]$ExplicitDb, [string]$DevDefault
   } else {
     $e.Db = $e.Live
     if (-not $envJson) { $e.SetupRequired = $true }
+    if ($e.AllowCases.Count) { $e.Banner = "[PROD-TEST] accounting module on the LIVE database. Reads cover all cases; drafts and deal accounts may be written only for case(s) $($e.AllowCases -join ', ') (test phase)." }
   }
   if ($e.BackupDir -eq '') { $e.BackupDir = Join-Path $e.Home $(if ($e.Flavor -eq 'PROD') { 'backups' } else { 'backups-acc' }) }
   [pscustomobject]$e

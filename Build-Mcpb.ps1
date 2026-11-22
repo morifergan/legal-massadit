@@ -3,7 +3,7 @@
       powershell -NoProfile -File "<...>\db-tools\Build-Mcpb.ps1" [-Version 1.1.1] [-OutDir <folder>]
   The official `mcpb` CLI (needs Node.js) is not used here; this script produces the same zip layout and checks the manifest itself.
 #>
-param([string]$Version = '1.2.0', [string]$OutDir = (Join-Path $PSScriptRoot 'dist'), [ValidateSet('DEV','PROD')][string]$Flavor = 'DEV', [string]$DevDb = 'C:\Timin\db-tools\work\MasTmd-acc-cal.mdb')
+param([string]$Version = '1.2.0', [string]$OutDir = (Join-Path $PSScriptRoot 'dist'), [ValidateSet('DEV','PROD')][string]$Flavor = 'DEV', [string]$DevDb = 'C:\Timin\db-tools\work\MasTmd-acc-cal.mdb', [string]$AllowCases = '')
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing, System.IO.Compression, System.IO.Compression.FileSystem
 $here = $PSScriptRoot; $src = Join-Path $here 'plugin-src'
@@ -21,6 +21,7 @@ foreach ($t in 'Invoke-MasTmdWrite.ps1', 'Invoke-MasTmd.ps1', 'Setup-MasTmd.ps1'
 # accounting module (reads, drafts, deal accounts) + its shared resolver; flavor.json decides which database it may open
 foreach ($t in 'Invoke-MasTmdAcc.ps1', 'Invoke-MasTmdAccWrite.ps1', 'AccCommon.ps1') { Copy-Item (Join-Path $here "tools\$t") "$stage\tools\$t" }
 $flv = [ordered]@{ flavor = $Flavor }; if ($Flavor -eq 'DEV') { $flv['db'] = $DevDb }
+if ($AllowCases) { $flv['allowCases'] = @($AllowCases -split '[,; ]+' | Where-Object { $_ } | ForEach-Object { [int]$_ }) }
 [IO.File]::WriteAllText("$stage\tools\flavor.json", ($flv | ConvertTo-Json), $nobom)
 Copy-Item "$src\LICENSE" "$stage\LICENSE"
 # 512x512 icon

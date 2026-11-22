@@ -13,7 +13,7 @@ if (-not $Stage) { $Stage = Join-Path $root 'dist\legal-connector-mcpb' }
 $tmp = Join-Path ([IO.Path]::GetTempPath()) ('acc-conn-test-' + [guid]::NewGuid().ToString('N').Substring(0, 8)); New-Item -ItemType Directory $tmp | Out-Null
 Copy-Item $Stage "$tmp\conn" -Recurse
 $scr = "$tmp\scratch.mdb"; Copy-Item (Join-Path $root 'work\MasTmd-acc-cal-base.mdb') $scr
-[IO.File]::WriteAllText("$tmp\conn\tools\flavor.json", (@{ flavor = 'DEV'; db = $scr } | ConvertTo-Json), (New-Object Text.UTF8Encoding $false))
+[IO.File]::WriteAllText("$tmp\conn\tools\flavor.json", (@{ flavor = 'DEV'; db = $scr; allowCases = @(514) } | ConvertTo-Json), (New-Object Text.UTF8Encoding $false))
 $script:Pass = 0; $script:Fail = 0
 function T($name, [bool]$ok, $detail = '') { if ($ok) { $script:Pass++; Write-Host "[PASS] $name" } else { $script:Fail++; Write-Host "[FAIL] $name  $detail" } }
 $psi = New-Object System.Diagnostics.ProcessStartInfo
@@ -85,6 +85,15 @@ try {
   $r = Call 'legal_preview' @{ action = 'NewCreditDraft'; id = 501 }
   T 'a credit draft can be previewed for a produced tax invoice/receipt' ((-not $r.err) -and ($r.text -match 'CONFIRMATION TOKEN'))
 
+  # test-phase restriction (flavor.json allowCases): writes only for the listed case, reads for every case
+  $r = Call 'legal_preview' @{ action = 'NewTaxInvoiceDraft'; case = 55; items = @(@{ desc = 'x'; price = 100 }) }
+  T 'a write for a case outside allowCases is refused at preview time (no token)' ($r.err -and ($r.text -match 'not allowed') -and ($r.text -notmatch 'CONFIRMATION TOKEN'))
+  $r = Call 'legal_preview' @{ action = 'NewDealInvoice'; case = 55; items = @(@{ desc = 'x'; price = 100 }) }
+  T 'a deal account for a case outside allowCases is refused' ($r.err -and ($r.text -match 'not allowed'))
+  $r = Call 'legal_preview' @{ action = 'DeleteDraft'; id = 85 }
+  T 'DeleteDraft of a draft of another case is refused' $r.err
+  $r = Call 'legal_read' @{ action = 'AccCase'; case = 55 }
+  T 'reads still work for a case outside allowCases' ((-not $r.err) -and ($r.text -match '55'))
   $r = Call 'legal_read' @{ action = 'Query'; sql = 'DELETE FROM tblBizInvoice' }
   T 'the old read-only guard still refuses a write statement' $r.err
   $r = Call 'legal_preview' @{ action = 'AccReport' }

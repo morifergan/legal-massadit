@@ -1,11 +1,11 @@
 ﻿<#
   Publishes a new version of the Legal connector / plugin THROUGH A PULL REQUEST (never a direct push to main):
   sync from the dev folder -> build -> refresh the installable plugin + marketplace version -> branch, commit, push -> PR -> squash merge -> tag -> GitHub release.
-      .\Publish-Update.ps1 -Version 1.2.0 -Flavor PROD [-Notes "text"] [-PreRelease] [-NoRelease] [-NoSync] [-DevTools C:\Timin\db-tools]
+      .\Publish-Update.ps1 -Version 1.2.0 -Flavor PROD [-Notes "text"] [-PreRelease] [-NoRelease] [-NoSync] [-DevTools C:\Timin\db-tools] [-AllowCases 514]
   The marketplace version must go up with every publish: the automatic update on the user's computer happens only when it does.
   Needs git and gh (GitHub CLI) signed in. Builds go to dist\ (ignored by git). Databases, backups and settings are never copied (see .gitignore).
 #>
-param([Parameter(Mandatory)][string]$Version, [ValidateSet('DEV', 'PROD')][string]$Flavor = 'PROD', [string]$Notes = '', [string]$DevTools = 'C:\Timin\db-tools', [switch]$PreRelease, [switch]$NoRelease, [switch]$NoSync)
+param([Parameter(Mandatory)][string]$Version, [ValidateSet('DEV', 'PROD')][string]$Flavor = 'PROD', [string]$Notes = '', [string]$DevTools = 'C:\Timin\db-tools', [string]$AllowCases = '', [switch]$PreRelease, [switch]$NoRelease, [switch]$NoSync)
 $ErrorActionPreference = 'Stop'
 $here = $PSScriptRoot; $dist = Join-Path $here 'dist'
 $gh = $(if (Get-Command gh -ErrorAction SilentlyContinue) { 'gh' } else { 'C:\Program Files\GitHub CLI\gh.exe' })
@@ -27,9 +27,9 @@ try {
     foreach ($f in 'Build-Mcpb.ps1', 'Build-Plugin.ps1', 'Build-Plugin-MCP.ps1', 'Build-Plugin-OneFile.ps1', 'Invoke-MasTmd.ps1', 'Invoke-MasTmdWrite.ps1', 'Setup-MasTmd.ps1', 'Verify-Relations.ps1') { Copy-Item (Join-Path $DevTools $f) (Join-Path $here $f) -Force }
   }
   # 2. build
-  & (Join-Path $here 'Build-Mcpb.ps1') -Version $Version -Flavor $Flavor
+  & (Join-Path $here 'Build-Mcpb.ps1') -Version $Version -Flavor $Flavor -AllowCases $AllowCases
   & (Join-Path $here 'Build-Plugin.ps1') -Version $Version
-  & (Join-Path $here 'Build-Plugin-OneFile.ps1') -Version $Version -Flavor $Flavor
+  & (Join-Path $here 'Build-Plugin-OneFile.ps1') -Version $Version -Flavor $Flavor -AllowCases $AllowCases
   $all = Join-Path $dist "Legal-Massadit-All-$Version.zip"
   if (-not (Test-Path $all)) { throw "missing $all" }
   # 3. the installable plugin that the marketplace serves, and its version
