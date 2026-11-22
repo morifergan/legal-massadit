@@ -79,6 +79,15 @@ function Do-Insert($table,$vals) {
   [void]$script:Inserted.Add([pscustomobject]@{ table = $table; id = $id })
   $id
 }
+function Do-Update($table,$set,$keyCol,$keyVal) {
+  Plan ("UPDATE $table SET " + (($set.Keys | ForEach-Object { "$_=$($set[$_])" }) -join '; ') + " WHERE $keyCol=$keyVal")
+  if (-not $script:Apply) { return }
+  $cmd = $script:Conn.CreateCommand(); $cmd.Transaction = $script:Tx; $cols = @($set.Keys)
+  $cmd.CommandText = "UPDATE [$table] SET " + (($cols | ForEach-Object { "[$_]=?" }) -join ',') + " WHERE [$keyCol]=?"
+  foreach ($k in $cols) { Add-Param $cmd "s_$k" $set[$k] }
+  Add-Param $cmd 'k' $keyVal
+  [void]$cmd.ExecuteNonQuery()
+}
 function Do-Delete($table,$keyCol,$keyVal) {
   Plan "DELETE FROM $table WHERE $keyCol=$keyVal"
   if (-not $script:Apply) { return }
@@ -172,6 +181,7 @@ function New-InvoiceDraft($type,$case,$when,$calc,$pays,$parent) {
     CustomerID = $case.CustomerID; CaseID = $case.CaseID; InputUser = $User; InputDate = (Get-Date); InvoiceTo = $to; InvoiceCaseNum = $case.CaseNum
     IsProduced = $false; IsDigital = $false
   }
+  if ($type -eq 2) { $row.Remove('InvoiceNum'); $row['InvoiceDate'] = $when; if ($script:CreditParentInput) { $row['InputDate'] = $script:CreditParentInput } }   # Legal saves a credit draft with number 0, the save time, and the original's input time (calibrated 22.11.2026)
   if ($Notes) { $row['InvoiceNotes'] = $Notes }
   if ($calc -and $calc.Net -gt 0) { $row['CostWh'] = $calc.Net; $row['TotalNoIva'] = $calc.Net; $row['TotalIva'] = $calc.Iva; $row['TotalSub'] = $calc.Gross; $row['TotalNoIvaAfterDiscount'] = $calc.Net }
   if ($calc -and $calc.Deposit -gt 0) { $row['IvaDep'] = $calc.Deposit; $row['TotalIvaExempled'] = $calc.Deposit; $row['TotalSub'] = Rnd2 ($calc.Gross + $calc.Deposit); $row['IsDep'] = $true }
@@ -180,7 +190,7 @@ function New-InvoiceDraft($type,$case,$when,$calc,$pays,$parent) {
   if ($paid -gt 0) { $row['TotalPay'] = Rnd2 $paid }
   $id = Do-Insert 'tblBizInvoice' $row
   if (@($pays).Count -gt 0) { Insert-Payments $id @($pays) }
-  $script:Out['invoiceId'] = $id; $script:Out['draftNum'] = $num; $script:Out['type'] = $type
+  $script:Out['invoiceId'] = $id; $script:Out['draftNum'] = $(if ($type -eq 2) { 0 } else { $num }); $script:Out['type'] = $type
   $script:Out['net'] = $(if ($calc) { $calc.Net } else { 0 }); $script:Out['vat'] = $(if ($calc) { $calc.Iva } else { 0 }); $script:Out['deposit'] = $(if ($calc) { $calc.Deposit } else { 0 }); $script:Out['paid'] = Rnd2 $paid
   $id
 }
@@ -266,14 +276,18 @@ function Do-NewCreditDraft {
   $case = Get-CaseInfo ([int]$inv.CaseID)
   if (-not $Notes) { $script:Notes = "$([char]0x05D1)$([char]0x05D9)$([char]0x05D8)$([char]0x05D5)$([char]0x05DC) #$([int]$inv.InvoiceNum)" }
   $calc = [pscustomobject]@{ Net = [double]$inv.CostWh; Iva = [double]$inv.TotalIva; Gross = [double]$inv.TotalSub; Deposit = 0; Lines = @() }
-  [void](New-InvoiceDraft 2 $case (Get-Date).Date $calc @() $Id)
-  Say '[NOTE] credit draft: parent link only; in Legal the produced credit marks the parent IsDeleted and writes a negative journal row (not done by this tool).'
+  $script:CreditParentInput = Nz $inv.InputDate $null
+  [void](New-InvoiceDraft 2 $case (Get-Date) $calc @() $Id)
+  # like Legal's own save of a credit for a tax invoice/receipt: the payment rows of the original are marked deleted (money handed back)
+  if ([int]$inv.InvoiceTypeID -eq 3) { foreach ($pr in (Q "SELECT PayID FROM tblBizPayments WHERE InvoiceID=$Id AND PayIsDeleted=False").Rows) { Do-Update 'tblBizPayments' ([ordered]@{ PayIsDeleted = $true }) 'PayID' ([int]$pr.PayID) } }
+  Say '[NOTE] credit draft as Legal saves it: number 0, parent link, and (for a tax invoice/receipt) the original payment rows marked deleted. Producing it in Legal writes the negative journal row and the signed file. The original is NOT marked IsDeleted by a credit (only the Legal cancel-invoice button does that).'
 }
 function Do-DeleteDraft {
   if (-not $Id) { throw '-Id required' }
   $r = (Q "SELECT InvoiceID,IsProduced,InvoiceNum,InvoiceTypeID FROM tblBizInvoice WHERE InvoiceID=$Id").Rows
   if ($r.Count -eq 0) { throw "Invoice $Id not found" }
   if ([bool]$r[0].IsProduced) { throw "Invoice $Id is produced: never deleted (cancel it with a credit in Legal)" }
+  if ([int]$r[0].InvoiceTypeID -eq 2) { throw "Invoice $Id is a credit draft: delete it in Legal (saving it also marked the payments of the original document deleted, and only Legal restores them)" }
   $dc = (Q "SELECT CaseID FROM tblBizInvoice WHERE InvoiceID=$Id").Rows; if ($dc.Count) { Assert-CaseAllowed ([int](Nz $dc[0].CaseID 0)) }
   $mine = $false
   if (Test-Path $script:LogFile) { foreach ($ln in (Get-Content $script:LogFile -Encoding UTF8)) { if ($ln) { $o = $ln | ConvertFrom-Json; if ($o.applied -and $o.invoiceId -eq $Id) { $mine = $true } } } }
@@ -289,7 +303,7 @@ function Verify-Draft {
   $r = (Q "SELECT * FROM tblBizInvoice WHERE InvoiceID=$($script:Out['invoiceId'])").Rows[0]
   $pay = [double](Nz (Q "SELECT SUM(TotalPay) AS s FROM tblBizPayments WHERE InvoiceID=$($script:Out['invoiceId']) AND PayIsDeleted=False").Rows[0].s 0)
   $je = [int](Nz (Q "SELECT COUNT(*) AS n FROM tblBizFinanceJournal WHERE HeshbonitID=$($script:Out['invoiceId']) OR RefInvoiceID=$($script:Out['invoiceId'])").Rows[0].n 0)
-  $ok = ([bool]$r.IsProduced -eq $false) -and ([int]$r.InvoiceNum -lt 0) -and ($je -eq 0) -and ([math]::Abs($pay - [double](Nz $r.TotalPay 0)) -lt 0.005)
+  $ok = ([bool]$r.IsProduced -eq $false) -and ([int]$r.InvoiceNum -lt 0 -or [int]$r.InvoiceTypeID -eq 2) -and ($je -eq 0) -and ([math]::Abs($pay - [double](Nz $r.TotalPay 0)) -lt 0.005)
   Say ("[VERIFY] invoice {0} | type {1} | draft num {2} | IsProduced={3} | total {4} | TotalPay {5} | payments {6} | journal rows {7} -> {8}" -f $r.InvoiceID,$r.InvoiceTypeID,$r.InvoiceNum,$r.IsProduced,$r.TotalSub,(Nz $r.TotalPay 0),$pay,$je,$(if ($ok) { 'OK' } else { 'MISMATCH' }))
   if (-not $ok) { throw 'Post-write verification failed' }
 }

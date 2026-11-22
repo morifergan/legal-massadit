@@ -1,7 +1,7 @@
 {
     "name":  "legal-massadit-all",
     "displayName":  "Legal-Massadit-All",
-    "version":  "1.2.0-rc.2",
+    "version":  "1.2.0-rc.3",
     "license":  "MIT",
     "icon":  "./.claude-plugin/icon.png",
     "description":  "Work with the Legal (ליגל) law-office case-management software from Claude: clients and customer details, cases, calendar events, documents, document versions, sub-folders and statuses, with preview, approval, automatic backup and verification. One-file variant: includes the Legal-Connector extension package.",

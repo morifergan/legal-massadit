@@ -327,7 +327,7 @@ function Get-OpenDebts([switch]$IncludeSettled) {
           $howRc = "שולם בקבלה $($rc0.Num) (מקושרת מצד החשבונית)"
         }
       }
-      $paid = $pl + $viaRc + $(if ($d.Type -eq 3) { $d.Paid } else { [decimal]0 })
+      $paid = $pl + $viaRc + $(if ($d.Type -eq 3) { $d.Paid - (Get-RefundedPaid $d) } else { [decimal]0 })
       $open[$d.Id] = [pscustomobject]@{ Doc = $d; Gross = $d.Gross; Credited = $cr; CreditFifo = [decimal]0; Paid = $paid; Allocated = [decimal]0; Open = ($d.Gross - $cr - $paid); How = (@($(if ($pl -gt 0) { 'קבלה מקושרת' } else { '' }), $howRc, $(if ($d.IsDep) { 'חיוב פקדון (לא הכנסה)' } else { '' })) | Where-Object { $_ }) -join '; ' }
     }
     # unlinked credit notes (type 2 without InvoiceParentID) and unlinked receipts (type 4): FIFO against the same customer's open tax invoices (type 1)
@@ -349,10 +349,17 @@ function Get-OpenDebts([switch]$IncludeSettled) {
   ,@($script:OpenCache | Where-Object { [math]::Abs($_.Open) -gt 0.009 })
 }
 
+# a produced document that a produced credit note points to (InvoiceParentID). In Legal a credit saved for a tax invoice/receipt marks the payment rows of the original deleted (calibrated 22.11.2026)
+function Test-Credited($d) {
+  if (-not $script:CreditedIds) { $script:CreditedIds = @{}; foreach ($x in $script:Docs) { if ($x.Type -eq 2 -and $x.Status -eq 'produced' -and $x.ParentID -gt 0) { $script:CreditedIds[$x.ParentID] = 1 } } }
+  $script:CreditedIds.ContainsKey($d.Id)
+}
+# payments of a credited document that were marked deleted = money handed back by the credit: they count as paid-and-refunded
+function Get-RefundedPaid($d) { if (Test-Credited $d) { SumP @($script:Pays | Where-Object { $_.InvoiceID -eq $d.Id -and $_.Deleted }) 'Amount' } else { [decimal]0 } }
 # produced receipt documents whose TotalPay differs from their active payment rows
 function Get-PayMismatch {
   foreach ($d in ($script:Docs | Where-Object { $_.Status -eq 'produced' -and $_.Type -in 3,4,13 })) {
-    $s = SumP @($script:Pays | Where-Object { $_.InvoiceID -eq $d.Id -and -not $_.Deleted }) 'Amount'
+    $s = (SumP @($script:Pays | Where-Object { $_.InvoiceID -eq $d.Id -and -not $_.Deleted }) 'Amount') + (Get-RefundedPaid $d)
     if ([math]::Abs($s - $d.Paid) -gt 0.01) { $d | Select-Object *, @{ n = 'PayRows'; e = { $s } } }
   }
 }
@@ -556,9 +563,9 @@ function Do-Case {
   $docs = @($script:Docs | Where-Object { $_.CaseID -eq $cid } | Sort-Object Date, Id)
   Add-Section 'docs' 'מסמכי התיק' $script:DocCols @($docs | ForEach-Object { Doc-Row $_ })
   $mv = New-Object System.Collections.ArrayList
-  foreach ($d in ($docs | Where-Object { $_.Type -eq 13 -and $_.Status -eq 'produced' })) { [void]$mv.Add([pscustomobject]@{ date = $d.Date; kind = 'קבלת פקדון'; ref = (DocRef $d); method = ''; inAmt = $d.Gross; outAmt = [decimal]0 }) }
-  foreach ($p in ($script:Pays | Where-Object { $_.CaseID -eq $cid -and (Pay-Counts $_) -and ($_.Flag -eq -1 -or ($_.Flag -eq 1 -and $_.PayType -eq 5)) })) { [void]$mv.Add([pscustomobject]@{ date = $p.Date; kind = $(if ($p.Flag -eq -1) { 'העברה ללקוח' } else { 'שכ"ט מפקדון' }); ref = $(if ($p.InvoiceID) { DocRef $script:DocById[$p.InvoiceID] } else { "פעולה $($p.ActID)" }); method = $p.PayTypeName; inAmt = [decimal]0; outAmt = $p.Amount }) }
-  $bal = [decimal]0; $rows = foreach ($m in ($mv | Sort-Object date)) { $bal += $m.inAmt - $m.outAmt; [ordered]@{ date = $m.date; kind = $m.kind; ref = $m.ref; method = $m.method; inAmt = $m.inAmt; outAmt = $m.outAmt; balance = $bal } }
+  foreach ($d in ($docs | Where-Object { Is-DepIn $_ })) { [void]$mv.Add([pscustomobject]@{ date = $d.Date; kind = $(if ($d.Type -eq 13) { 'קבלת פקדון' } else { 'פקדון בחשבונית מס/קבלה' }); ref = (DocRef $d); method = ''; inAmt = (Dep-Amount $d); outAmt = [decimal]0; ord = 0 }) }
+  foreach ($p in ($script:Pays | Where-Object { $_.CaseID -eq $cid -and (Pay-Counts $_) -and ($_.Flag -eq -1 -or ($_.Flag -eq 1 -and $_.PayType -eq 5)) })) { [void]$mv.Add([pscustomobject]@{ date = $p.Date; kind = $(if ($p.Flag -eq -1) { 'העברה ללקוח' } else { 'שכ"ט מפקדון' }); ref = $(if ($p.InvoiceID) { DocRef $script:DocById[$p.InvoiceID] } else { "פעולה $($p.ActID)" }); method = $p.PayTypeName; inAmt = [decimal]0; outAmt = $p.Amount; ord = 1 }) }
+  $bal = [decimal]0; $rows = foreach ($m in ($mv | Sort-Object @{ e = { ([datetime]$_.date).Date } }, ord)) { $bal += $m.inAmt - $m.outAmt; [ordered]@{ date = $m.date; kind = $m.kind; ref = $m.ref; method = $m.method; inAmt = $m.inAmt; outAmt = $m.outAmt; balance = $bal } }
   Add-Section 'trust' 'תנועות פקדון' ([ordered]@{ date = 'תאריך'; kind = 'תנועה'; ref = 'אסמכתא'; method = 'אמצעי'; inAmt = 'נכנס'; outAmt = 'יצא'; balance = 'יתרה' }) $rows
   foreach ($p in @($script:Pays | Where-Object { $_.CaseID -eq $cid -and $_.Suspicious -and -not $_.Deleted })) { Add-Warn ("תשלום חשוד PayID {0}: {1} {2} (מעל 10,000,000; {3})" -f $p.Id,(FV $p.Amount),$p.PayTypeName,$(if ($IncludeSuspicious) { 'נכלל' } else { 'לא נכלל בסכומים; -IncludeSuspicious לכלול' })) }
   $jt = SumP @($script:Jour | Where-Object { $_.Row -eq 1 -and $script:DocById.ContainsKey($_.DocID) -and $script:DocById[$_.DocID].CaseID -eq $cid }) 'Total'
@@ -612,8 +619,8 @@ function Rep-Debtors {
   # check 2 (SQL): tax invoice/receipt type 3: TotalSub - TotalPay over produced docs (no credit note is linked to a live type-3 doc in this data)
   if ($CustomerId -lt 0 -and $Case -lt 0) {
     $w = @('InvoiceTypeID=3','IsProduced=True','IsDeleted=False',"InvoiceDate<$(JDate $script:AsOfD.AddDays(1))") + (JRange 'InvoiceDate')
-    $c3 = SumP @($sel | Where-Object { $_.Doc.Type -eq 3 }) 'Credited'
-    Add-Check 'tax invoice/receipts (type 3): open vs SQL SUM(TotalSub-TotalPay) - linked credits' (SumP @($sel | Where-Object { $_.Doc.Type -eq 3 }) 'Open') ((D (QScalar ("SELECT SUM(TotalSub-TotalPay) FROM tblBizInvoice WHERE " + ($w -join ' AND ')))) - $c3) 0.01 'report' 'SQL'
+    $c3 = SumP @((Get-OpenDebts -IncludeSettled) | Where-Object { $_.Doc.Type -eq 3 -and (& $flt $_.Doc) }) 'Credited'
+    Add-Check 'tax invoice/receipts (type 3): open vs SQL SUM(TotalSub-TotalPay) - linked credits' (SumP @($sel | Where-Object { $_.Doc.Type -eq 3 }) 'Open') ((D (QScalar ("SELECT SUM(TotalSub-TotalPay) FROM tblBizInvoice WHERE " + ($w -join ' AND ')))) - $c3 + (D (QScalar ("SELECT SUM(p.TotalPay) FROM tblBizPayments p INNER JOIN tblBizInvoice i ON p.InvoiceID=i.InvoiceID WHERE p.PayIsDeleted=True AND i.InvoiceTypeID=3 AND i.IsProduced=True AND i.IsDeleted=False AND i.InvoiceDate<$(JDate $script:AsOfD.AddDays(1)) AND i.InvoiceID IN (SELECT InvoiceParentID FROM tblBizInvoice WHERE InvoiceTypeID=2 AND IsProduced=True)")))) 0.01 'report' 'SQL'
   }
 }
 
@@ -644,7 +651,7 @@ function Rep-Cashflow {
     Add-Check 'money out (report) vs SQL SUM over tblBizPayments' ($tot.outActual + $tot.outFuture) (QScalar ("SELECT SUM(p.TotalPay) FROM tblBizPayments p LEFT JOIN tblBizInvoice i ON p.InvoiceID=i.InvoiceID WHERE p.InOutFlag=-1 AND " + ($w -join ' AND '))) 0.01 'report' 'SQL'
   }
   $docPaid = [decimal]0; $payRows = [decimal]0
-  foreach ($d in ($script:Docs | Where-Object { $_.Status -eq 'produced' -and $_.Type -in 3,4,13 -and (InRange $_.Date) -and (Cust-Match $_.CustomerID) -and (Case-Match $_.CaseID) })) { $docPaid += $d.Paid; $payRows += SumP @($script:Pays | Where-Object { $_.InvoiceID -eq $d.Id -and -not $_.Deleted }) 'Amount' }
+  foreach ($d in ($script:Docs | Where-Object { $_.Status -eq 'produced' -and $_.Type -in 3,4,13 -and (InRange $_.Date) -and (Cust-Match $_.CustomerID) -and (Case-Match $_.CaseID) })) { $docPaid += $d.Paid; $payRows += (SumP @($script:Pays | Where-Object { $_.InvoiceID -eq $d.Id -and -not $_.Deleted }) 'Amount') + (Get-RefundedPaid $d) }
   Add-Check 'receipt documents in period (types 3,4,13 by InvoiceDate): TotalPay (tblBizInvoice) vs their payment rows' $docPaid $payRows 0.01 'documents' 'payments'
   if ([math]::Abs($docPaid - $payRows) -gt 0.01) { Add-Warn ('הפרש TotalPay מול שורות תשלום נובע מ: ' + ((Get-PayMismatch | Where-Object { (InRange $_.Date) -and (Cust-Match $_.CustomerID) -and (Case-Match $_.CaseID) } | ForEach-Object { "{0} (InvoiceID {1}): TotalPay {2}, תשלומים {3}" -f (DocRef $_),$_.Id,(FV $_.Paid),(FV $_.PayRows) }) -join '; ')) }
 }
@@ -902,6 +909,7 @@ function Rep-Control {
   foreach ($d in ($docsR | Where-Object { $_.Status -eq 'produced' -and $_.Type -in 3,4,5,13 })) {
     $ps = @($script:Pays | Where-Object { $_.InvoiceID -eq $d.Id -and -not $_.Deleted })
     if ($d.Type -eq 5 -and $ps.Count -eq 0 -and @($script:Pays | Where-Object { $_.InvoiceID -eq $d.Id -and $_.Deleted -and $_.ParentPayID -gt 0 }).Count) { continue }   # temporary receipt fully converted
+    if ($ps.Count -eq 0 -and (Test-Credited $d)) { continue }   # cancelled by a credit: its payment rows were deleted by Legal
     if ($ps.Count -eq 0) { Add-Issue 'מסמך מופק בלי תשלום' (DocRef $d) $d.Date $d.Gross ("TotalPay {0}; {1}" -f (FV $d.Paid),(CaseLabel $d.CaseID)) $d.Id }
     elseif ($d.Type -ne 5 -and [math]::Abs((SumP $ps 'Amount') - $d.Paid) -gt 0.01) { Add-Issue 'TotalPay שונה מסכום התשלומים' (DocRef $d) $d.Date $d.Paid ("תשלומים {0}" -f (FV (SumP $ps 'Amount'))) $d.Id }
   }

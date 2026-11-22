@@ -75,7 +75,10 @@ T 'deposit receipt draft: IsDep, IvaDep = TotalIvaExempled = TotalSub = TotalPay
 $o = Run 'NewCreditDraft' @('-Id',501,'-Apply')
 $id6 = [int](One 'SELECT MAX(InvoiceID) FROM tblBizInvoice WHERE InvoiceTypeID=2 AND IsProduced=False')
 $r = (Q "SELECT * FROM tblBizInvoice WHERE InvoiceID=$id6").Rows[0]
-T 'credit draft for tax receipt 501: parent link, same amounts, no payments' (($o -match '-> OK') -and ([int]$r.InvoiceParentID -eq 501) -and ([double]$r.TotalSub -eq 118) -and ([double]$r.TotalPay -eq 0))
+T 'credit draft for tax receipt 501: parent link, same amounts, no payments, number 0 like Legal, input time of the original' (($o -match '-> OK') -and ([int]$r.InvoiceParentID -eq 501) -and ([double]$r.TotalSub -eq 118) -and ([double]$r.TotalPay -eq 0) -and ([int]$r.InvoiceNum -eq 0) -and ($r.InputDate -eq (One 'SELECT InputDate FROM tblBizInvoice WHERE InvoiceID=501')))
+T 'credit draft for a tax invoice/receipt marks the original payment rows deleted (as Legal does on save), the original document itself is untouched' (([int](One 'SELECT COUNT(*) FROM tblBizPayments WHERE InvoiceID=501 AND PayIsDeleted=False') -eq 0) -and (-not [bool](One 'SELECT IsDeleted FROM tblBizInvoice WHERE InvoiceID=501')))
+$o = Run 'DeleteDraft' @('-Id',$id6,'-Apply')
+T 'DeleteDraft refuses a credit draft (Legal restores the payments of the original)' ($o -match '\[ERROR\].*credit draft')
 $o = Run 'NewCreditDraft' @('-Id',501,'-Apply')
 T 'second credit for the same document refused' ($o -match '\[ERROR\].*already exists')
 $o = Run 'NewCreditDraft' @('-Id',495,'-Apply')

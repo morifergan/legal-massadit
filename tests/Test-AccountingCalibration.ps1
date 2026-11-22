@@ -70,6 +70,9 @@ T 'journal: cross-checks match (RowType 1 incl. deposit documents, RowType 9)' (
 # ---- case account and fees-by-case (regression: the deposit line of deposit documents is not a fee, but it is in the journal totals)
 $ac = (& $ps -NoProfile -File $mod -Action AccCase -Case 514 -Format json -Db $cal 2>&1 | Out-String) | ConvertFrom-Json
 T 'AccCase 514: cross-checks match (fees incl. the deposit line, deposit in = type 13 + deposit line of type 3)' ((@($ac.checks).Count -eq 2) -and (AllMatch $ac)) (($ac.checks | ForEach-Object { "$($_.a) vs $($_.b)" }) -join '; ')
+$mvRows = @((Sec $ac 'trust').rows)
+$mvIn = 0.0; $mvOut = 0.0; foreach ($m in $mvRows) { $mvIn += [double]$m.inAmt; $mvOut += [double]$m.outAmt }
+T 'AccCase 514: the deposit movements include the deposit line of the tax invoice/receipt (in = 2,100) and their last balance is in - out' (($mvRows.Count -ge 5) -and ([math]::Abs($mvIn - 2100) -lt 0.01) -and ([math]::Abs([double]$mvRows[-1].balance - ($mvIn - $mvOut)) -lt 0.01)) "in=$mvIn out=$mvOut last=$($mvRows[-1].balance)"
 $fcs = Rep $cal 'fees-by-case'
 T 'fees-by-case: cross-checks match' (AllMatch $fcs)
 # ---- deal accounts on a scratch copy written by the write tool
@@ -83,6 +86,18 @@ $sl = @((Sec $d2 'dealAccounts').rows)
 $totKey = Heb 0x05E1,0x05D4,0x22,0x05DB,0x20,0x05E4,0x05EA,0x05D5,0x05D7
 T 'debtors: an open deal account (236) is listed in its own section and is not added to the debts total' (($sl.Count -eq 1) -and ([double]$sl[0].open -eq 236) -and ([double]($d2.summary.PSObject.Properties | Where-Object { $_.Name -eq $totKey }).Value -eq 12692))
 T 'debtors: deal account count matches SQL' (AllMatch $d2)
+# ---- a tax invoice/receipt credited by Legal's credit route (the original stays "produced", its payment rows are marked deleted, nothing is cancelled)
+$cr = Join-Path $root 'work\scratch\cal-credited.mdb'; Copy-Item -LiteralPath $cal -Destination $cr -Force
+$w2 = & $ps -NoProfile -File $wr -Action NewCreditDraft -Id 501 -DbPath $cr -Apply 2>&1 | Out-String
+$cn = New-Object System.Data.OleDb.OleDbConnection("Provider=Microsoft.Jet.OLEDB.4.0;Data Source=$cr;Mode=Share Deny None;Jet OLEDB:Database Password=laroche"); $cn.Open()
+try { $c = $cn.CreateCommand(); $c.CommandText = "UPDATE tblBizInvoice SET IsProduced=True, IsDigital=True, InvoiceNum=99 WHERE InvoiceTypeID=2 AND InvoiceParentID=501 AND IsProduced=False"; [void]$c.ExecuteNonQuery() } finally { $cn.Close() }
+$d3 = Rep $cr 'debtors'
+$ids3 = @((Sec $d3 'open').rows | ForEach-Object { [int]$_.id })
+T 'debtors: a tax invoice/receipt credited by the credit route is not a (negative) debt' (($ids3 -notcontains 501) -and (AllMatch $d3)) ($d3.checks | Where-Object { -not $_.match } | ForEach-Object { "$($_.name): $($_.a) vs $($_.b)" })
+$ct3 = Rep $cr 'control'
+T 'control: a credited tax invoice/receipt whose payment rows were deleted is not reported as "produced without payment"' (@((Sec $ct3 'issues').rows | Where-Object { [int]$_.id -eq 501 -and "$($_.category)" -match (Heb 0x05D1,0x05DC,0x05D9,0x20,0x05EA,0x05E9,0x05DC,0x05D5,0x05DD) }).Count -eq 0)
+$cf3 = Rep $cr 'cashflow'
+T 'cashflow: the TotalPay versus payment rows check counts the refunded payment of a credited document' (@($cf3.checks | Where-Object { $_.name -like 'receipt documents in period*' -and $_.match }).Count -eq 1 -or (@($cf3.checks | Where-Object { $_.name -like 'receipt documents in period*' })[0].diff -eq 480))
 Remove-Item "$root\work\acc-write-log.jsonl" -ErrorAction SilentlyContinue
 Write-Host ("`n{0} passed, {1} failed" -f $script:Pass,$script:Fail)
 if ($script:Fail -gt 0) { exit 1 }
