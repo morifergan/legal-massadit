@@ -45,6 +45,8 @@ try {
   T 'schema: accounting write actions listed, and the old ones kept' (($pe -contains 'NewDealInvoice') -and ($pe -contains 'DeleteDraft') -and ($pe -contains 'AddEvent') -and ($pe -contains 'OrganizeCase'))
   T 'schema: items and payments are arrays, report is an enum' (($rd.inputSchema.properties.items.type -eq 'array') -and ($rd.inputSchema.properties.payments.type -eq 'array') -and (@($rd.inputSchema.properties.report.enum) -contains 'debtors'))
 
+  $r = Call 'legal_setup_status' @{}
+  T 'legal_setup_status shows the connector version, the accounting flavor and the write limit' (($r.text -match 'CONNECTOR: version \d+\.\d+\.\d+') -and ($r.text -match 'flavor: DEV') -and ($r.text -match 'COPY') -and ($r.text -match 'limited to case\(s\): 514'))
   $r = Call 'legal_read' @{ action = 'AccFind'; name = (Heb 0x05DC, 0x05E7, 0x05D5, 0x05D7, 0x20, 0x05D1, 0x05D3, 0x05D9, 0x05E7, 0x05D4) }
   T 'AccFind returns the test client and case 514 with the [DEV] sandbox banner' ((-not $r.err) -and ($r.text -match '\[DEV\]') -and ($r.text -match '514') -and ($r.text -match '289'))
   $r = Call 'legal_read' @{ action = 'AccCase'; case = 514 }

@@ -219,7 +219,16 @@ function Run-Acc([string]$script, [string[]]$argv) {
   if ($out -match '\[SETUP REQUIRED\]') { $out += "`n`nStart the interactive first-time setup now: ask the user the setup questions in the chat (AskUserQuestion), then call legal_setup_apply with the answers." }
   @{ out = $out.TrimEnd(); code = $code }
 }
-function Hash-File($f) { $sha = [Security.Cryptography.SHA256]::Create(); try { [BitConverter]::ToString($sha.ComputeHash([IO.File]::ReadAllBytes($f))) } finally { $sha.Dispose() } }
+# what is actually running: connector version and flavor (DEV = accounting on a copy of the database, PROD = the live database), so a wrong or stale install is visible at once
+function Get-ConnectorLine {
+  $fl = Join-Path $root 'tools\flavor.json'; $x = $null
+  if (Test-Path -LiteralPath $fl) { try { $x = Get-Content -LiteralPath $fl -Raw -Encoding UTF8 | ConvertFrom-Json } catch { } }
+  if (-not $x) { return "CONNECTOR: version $serverVersion | accounting flavor: not set (development layout)" }
+  $s = "CONNECTOR: version $serverVersion | accounting flavor: $($x.flavor)"
+  if ("$($x.flavor)" -eq 'DEV') { $s += " | accounting database: a COPY ($([IO.Path]::GetFileName("$($x.db)")))" } else { $s += ' | accounting database: the LIVE database' }
+  if ($x.allowCases) { $s += " | accounting writes limited to case(s): $(@($x.allowCases) -join ', ')" }
+  $s
+}function Hash-File($f) { $sha = [Security.Cryptography.SHA256]::Create(); try { [BitConverter]::ToString($sha.ComputeHash([IO.File]::ReadAllBytes($f))) } finally { $sha.Dispose() } }
 function Drop-Plan($f) { if ($f -and (Test-Path -LiteralPath $f)) { Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue } }
 function Run-Tool([string[]]$argv) {
   Remove-Item Env:MASTMD_CONFIG -ErrorAction SilentlyContinue   # the settings file can never be redirected from here
@@ -280,10 +289,10 @@ function Handle-Call($name, $a) {
   }
   if ($name -eq 'legal_setup_status') {
     $r = Run-Tool @('-Action', 'ShowPaths')
-    if ($r.out -match '\[SETUP REQUIRED\]') { return TextResult ("SETUP NOT COMPLETE.`n" + $r.out + "`n`nStart the interactive setup now: ask the questions in the chat, then call legal_setup_apply.") $false }
+    if ($r.out -match '\[SETUP REQUIRED\]') { return TextResult ((Get-ConnectorLine) + "`n" + "SETUP NOT COMPLETE.`n" + $r.out + "`n`nStart the interactive setup now: ask the questions in the chat, then call legal_setup_apply.") $false }
     $wiz = Join-Path $root 'tools\Setup-MasTmd.ps1'; $cur = ''
     if (Test-Path -LiteralPath $wiz) { $cur = (& $psExe -NoProfile -ExecutionPolicy Bypass -File $wiz -ShowSettings 2>&1 | Out-String).TrimEnd() }
-    return TextResult ("Setup is complete.`n" + $r.out + "`n`nSAVED SETTINGS (use these exact current values when you ask the user whether to keep or change them):`n" + $cur) ($r.code -ne 0)
+    return TextResult ((Get-ConnectorLine) + "`n" + "Setup is complete.`n" + $r.out + "`n`nSAVED SETTINGS (use these exact current values when you ask the user whether to keep or change them):`n" + $cur) ($r.code -ne 0)
   }
   if ($name -eq 'legal_list_users') {
     Remove-Item Env:MASTMD_CONFIG -ErrorAction SilentlyContinue
