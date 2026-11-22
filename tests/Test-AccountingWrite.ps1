@@ -1,5 +1,5 @@
 ﻿<#
-  Tests for tools\Invoke-MasTmdAccWrite.ps1 on a SCRATCH copy of work\MasTmd-acc-cal.mdb (the original copy is never written).
+  Tests for tools\Invoke-MasTmdAccWrite.ps1 on a SCRATCH copy of work\MasTmd-acc-cal-base.mdb (the original copy is never written).
   Run with 32-bit Windows PowerShell:  & "$env:WINDIR\SysWOW64\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -File tests\Test-AccountingWrite.ps1
 #>
 $ErrorActionPreference = 'Stop'
@@ -7,7 +7,7 @@ if ([Environment]::Is64BitProcess) { & (Join-Path $env:WINDIR 'SysWOW64\WindowsP
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 $root = Split-Path -Parent $PSScriptRoot
 $tool = Join-Path $root 'tools\Invoke-MasTmdAccWrite.ps1'
-$src = Join-Path $root 'work\MasTmd-acc-cal.mdb'
+$src = Join-Path $root 'work\MasTmd-acc-cal-base.mdb'
 $scratchDir = Join-Path $root 'work\scratch'; if (-not (Test-Path $scratchDir)) { New-Item -ItemType Directory $scratchDir | Out-Null }
 $db = Join-Path $scratchDir 'write-test.mdb'
 Copy-Item -LiteralPath $src -Destination $db -Force

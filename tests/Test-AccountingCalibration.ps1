@@ -1,6 +1,6 @@
 ﻿<#
   Tests that the accounting reports understand what the 22.11.2026 calibration found in Legal.
-  Runs on work\MasTmd-acc-cal.mdb (read only) and, for the deal-account report, on a scratch copy written by Invoke-MasTmdAccWrite.ps1.
+  Runs on work\MasTmd-acc-cal-base.mdb (read only) and, for the deal-account report, on a scratch copy written by Invoke-MasTmdAccWrite.ps1.
   Run: & "$env:WINDIR\SysWOW64\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -File tests\Test-AccountingCalibration.ps1
 #>
 $ErrorActionPreference = 'Stop'
@@ -9,7 +9,7 @@ if ([Environment]::Is64BitProcess) { & (Join-Path $env:WINDIR 'SysWOW64\WindowsP
 $root = Split-Path -Parent $PSScriptRoot
 $mod = Join-Path $root 'tools\Invoke-MasTmdAcc.ps1'
 $wr = Join-Path $root 'tools\Invoke-MasTmdAccWrite.ps1'
-$cal = Join-Path $root 'work\MasTmd-acc-cal.mdb'
+$cal = Join-Path $root 'work\MasTmd-acc-cal-base.mdb'
 $ps = Join-Path $env:WINDIR 'SysWOW64\WindowsPowerShell\v1.0\powershell.exe'
 $script:Pass = 0; $script:Fail = 0
 function T($name,[bool]$ok,$detail='') { if ($ok) { $script:Pass++; Write-Host "[PASS] $name" } else { $script:Fail++; Write-Host "[FAIL] $name  $detail" } }
@@ -67,6 +67,11 @@ T 'control: cross-checks match' (AllMatch $ct)
 $jr = Rep $cal 'journal'
 T 'journal: cross-checks match (RowType 1 incl. deposit documents, RowType 9)' (AllMatch $jr)
 
+# ---- case account and fees-by-case (regression: the deposit line of deposit documents is not a fee, but it is in the journal totals)
+$ac = (& $ps -NoProfile -File $mod -Action AccCase -Case 514 -Format json -Db $cal 2>&1 | Out-String) | ConvertFrom-Json
+T 'AccCase 514: cross-checks match (fees incl. the deposit line, deposit in = type 13 + deposit line of type 3)' ((@($ac.checks).Count -eq 2) -and (AllMatch $ac)) (($ac.checks | ForEach-Object { "$($_.a) vs $($_.b)" }) -join '; ')
+$fcs = Rep $cal 'fees-by-case'
+T 'fees-by-case: cross-checks match' (AllMatch $fcs)
 # ---- deal accounts on a scratch copy written by the write tool
 $scr = Join-Path $root 'work\scratch\cal-reports.mdb'; if (-not (Test-Path (Split-Path $scr))) { New-Item -ItemType Directory (Split-Path $scr) | Out-Null }
 Copy-Item -LiteralPath $cal -Destination $scr -Force

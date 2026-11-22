@@ -1,7 +1,7 @@
 ﻿<#
   End-to-end test of the BUILT connector (dist\legal-connector-mcpb, made by Build-Mcpb.ps1) over the real MCP stdio protocol.
   It never touches the live database: the staged connector is copied to a temp folder and its flavor.json is pointed at a scratch COPY
-  of work\MasTmd-acc-cal.mdb. Run (Windows PowerShell):  powershell -NoProfile -File tests\Test-AccountingConnector.ps1 [-Stage <folder>]
+  of work\MasTmd-acc-cal-base.mdb. Run (Windows PowerShell):  powershell -NoProfile -File tests\Test-AccountingConnector.ps1 [-Stage <folder>]
 #>
 param([string]$Stage)
 $ErrorActionPreference = 'Stop'
@@ -12,7 +12,7 @@ $root = Split-Path -Parent $PSScriptRoot
 if (-not $Stage) { $Stage = Join-Path $root 'dist\legal-connector-mcpb' }
 $tmp = Join-Path ([IO.Path]::GetTempPath()) ('acc-conn-test-' + [guid]::NewGuid().ToString('N').Substring(0, 8)); New-Item -ItemType Directory $tmp | Out-Null
 Copy-Item $Stage "$tmp\conn" -Recurse
-$scr = "$tmp\scratch.mdb"; Copy-Item (Join-Path $root 'work\MasTmd-acc-cal.mdb') $scr
+$scr = "$tmp\scratch.mdb"; Copy-Item (Join-Path $root 'work\MasTmd-acc-cal-base.mdb') $scr
 [IO.File]::WriteAllText("$tmp\conn\tools\flavor.json", (@{ flavor = 'DEV'; db = $scr } | ConvertTo-Json), (New-Object Text.UTF8Encoding $false))
 $script:Pass = 0; $script:Fail = 0
 function T($name, [bool]$ok, $detail = '') { if ($ok) { $script:Pass++; Write-Host "[PASS] $name" } else { $script:Fail++; Write-Host "[FAIL] $name  $detail" } }

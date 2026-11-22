@@ -21,11 +21,11 @@ In Claude Code / the Code tab: `/plugin marketplace add morifergan/legal-massadi
 * `DEV`: the accounting module reads and writes only a COPY of the database (`tools/flavor.json` names it). Every accounting result starts with a `[DEV]` line. Other (older) actions work as before.
 * `PROD`: the accounting module works on the live database from the user's Legal settings (reads freely, writes drafts only through preview + approval).
 
-## Publish a new version
+## Publish a new version (always through a pull request)
+Every update of the connector or the plugin goes to this repository through a branch, a pull request and a merge, never a direct push to `main`. An update that is not merged and version-bumped is not published and not installed.
 ```powershell
-.\Publish-Update.ps1 -Version 1.2.0 -Flavor PROD     # builds, refreshes plugins/legal-massadit-all, commits, tags, creates the GitHub release
+.\Publish-Update.ps1 -Version 1.2.0 -Flavor PROD     # sync from db-tools, build, bump the marketplace version, open a PR, merge it, tag, create the release
 ```
-Needs `gh` signed in. The script never includes databases, backups or settings (see `.gitignore`).
-
+Needs `gh` signed in. The version must go up on every publish (the automatic update happens only then). Databases, backups and settings are never included (see `.gitignore`).
 ## Build only
 `Build-Plugin-OneFile.ps1 -Version x.y.z -Flavor DEV|PROD` (plugin + connector in one zip), `Build-Mcpb.ps1` (the connector alone), `Build-Plugin.ps1` (plugin alone).

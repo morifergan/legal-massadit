@@ -542,8 +542,10 @@ function Do-Case {
   Add-Sum 'לקוח' "$($c.CustomerID) $(CustName $c.CustomerID)"; Add-Sum 'סטטוס' $c.Status; Add-Sum 'נפתח' (Ds $c.Open); Add-Sum 'נסגר' (Ds $c.Close); Add-Sum 'תתי-תיקיות' $subs.Count
   $inc = @(Get-IncomeLines $false | Where-Object { $_.Doc.CaseID -eq $cid })
   Add-Sum 'שכ"ט נטו (חשבוניות פחות זיכויים)' (SumP $inc 'Net'); Add-Sum 'מע"מ' (SumP $inc 'Vat'); Add-Sum 'שכ"ט ברוטו' (SumP $inc 'Gross')
-  $pays = @($script:Pays | Where-Object { $_.CaseID -eq $cid -and $_.Flag -eq 1 -and (Pay-Counts $_) -and $_.InvoiceID -gt 0 -and $script:DocById.ContainsKey($_.InvoiceID) -and $script:DocById[$_.InvoiceID].Type -in 3,4 })
-  Add-Sum 'שכ"ט שנגבה' (SumP $pays 'Amount')
+  # a payment of a pure deposit document (IsDep, no fees) is trust money, not a collected fee; the deposit part of a mixed document is subtracted from the total
+  $pays = @($script:Pays | Where-Object { $_.CaseID -eq $cid -and $_.Flag -eq 1 -and (Pay-Counts $_) -and $_.InvoiceID -gt 0 -and $script:DocById.ContainsKey($_.InvoiceID) -and $script:DocById[$_.InvoiceID].Type -in 3,4 -and -not ($script:DocById[$_.InvoiceID].Type -eq 3 -and $script:DocById[$_.InvoiceID].IsDep -and $script:DocById[$_.InvoiceID].Net -eq 0) })
+  $mixedDep = SumP @($script:Docs | Where-Object { $_.CaseID -eq $cid -and $_.Status -eq 'produced' -and $_.Type -eq 3 -and $_.IsDep -and $_.Net -gt 0 }) 'Exempt'
+  Add-Sum 'שכ"ט שנגבה' ((SumP $pays 'Amount') - $mixedDep)
   foreach ($g in ($pays | Group-Object PayTypeName)) { Add-Sum "  נגבה: $($g.Name)" (SumP $g.Group 'Amount') }
   $tr = Trust-ForCase $cid
   Add-Sum 'פקדון נכנס' $tr.In; Add-Sum 'פקדון יצא ללקוח' $tr.Out; Add-Sum 'שכ"ט ששולם מהפקדון' $tr.FeeFromDep; Add-Sum 'יתרת פקדון' $tr.Balance
@@ -560,8 +562,11 @@ function Do-Case {
   Add-Section 'trust' 'תנועות פקדון' ([ordered]@{ date = 'תאריך'; kind = 'תנועה'; ref = 'אסמכתא'; method = 'אמצעי'; inAmt = 'נכנס'; outAmt = 'יצא'; balance = 'יתרה' }) $rows
   foreach ($p in @($script:Pays | Where-Object { $_.CaseID -eq $cid -and $_.Suspicious -and -not $_.Deleted })) { Add-Warn ("תשלום חשוד PayID {0}: {1} {2} (מעל 10,000,000; {3})" -f $p.Id,(FV $p.Amount),$p.PayTypeName,$(if ($IncludeSuspicious) { 'נכלל' } else { 'לא נכלל בסכומים; -IncludeSuspicious לכלול' })) }
   $jt = SumP @($script:Jour | Where-Object { $_.Row -eq 1 -and $script:DocById.ContainsKey($_.DocID) -and $script:DocById[$_.DocID].CaseID -eq $cid }) 'Total'
-  Add-Check 'case fees as issued (tblBizInvoice) vs journal RowType 1 of the case documents' (SumP @(Get-IncomeLines $true | Where-Object { $_.Doc.CaseID -eq $cid }) 'Gross') $jt 0.01 'invoices' 'journal'
-  Add-Check 'deposit in (tblBizInvoice type 13) vs journal RowType 9' $tr.In (SumP @($script:Jour | Where-Object { $_.Row -eq 9 -and $script:DocById.ContainsKey($_.DocID) -and $script:DocById[$_.DocID].CaseID -eq $cid -and $script:DocById[$_.DocID].Status -eq 'produced' }) 'Total') 0.01 'invoices' 'journal'
+  # the journal rows of deposit documents (IsDep) carry the exempt deposit part in the same totals; the income lines exclude it, so it is added back here
+  $incAll = @(Get-IncomeLines $true | Where-Object { $_.Doc.CaseID -eq $cid })
+  Add-Check 'case fees as issued (tblBizInvoice, incl. the deposit line of deposit documents) vs journal RowType 1 of the case documents' ((SumP $incAll 'Gross') + (SumP $incAll 'DepPart')) $jt 0.01 'invoices' 'journal'
+  $j2d = SumP @($script:Jour | Where-Object { $_.Row -eq 2 -and -not $_.Deleted -and $script:DocById.ContainsKey($_.DocID) -and $script:DocById[$_.DocID].CaseID -eq $cid -and $script:DocById[$_.DocID].Type -eq 3 -and $script:DocById[$_.DocID].IsDep -and $script:DocById[$_.DocID].Status -eq 'produced' }) 'Total'
+  Add-Check 'deposit in (tblBizInvoice type 13 + deposit line of type 3) vs journal RowType 9 + RowType 2 of deposit tax invoice/receipts' $tr.In ((SumP @($script:Jour | Where-Object { $_.Row -eq 9 -and $script:DocById.ContainsKey($_.DocID) -and $script:DocById[$_.DocID].CaseID -eq $cid -and $script:DocById[$_.DocID].Status -eq 'produced' }) 'Total') + $j2d) 0.01 'invoices' 'journal'
 }
 
 # ---------------- reports ----------------
@@ -827,7 +832,8 @@ function Rep-FeesByCase {
   if ($CustomerId -lt 0 -and $Case -lt 0) { Add-Check 'sum of fees over cases vs income total (same period, net view)' $tot.gross (SumP $ls 'Gross') 0.01 'cases' 'income' }
   $cset = @{}; foreach ($r in $rows) { $cset[[int]$r.caseId] = 1 }
   $jt = SumP @($script:Jour | Where-Object { $_.Row -eq 1 -and -not $_.Deleted -and (InRange $_.Date) -and $script:DocById.ContainsKey($_.DocID) -and $cset.ContainsKey($script:DocById[$_.DocID].CaseID) -and (Cust-Match $script:DocById[$_.DocID].CustomerID) }) 'Total'
-  Add-Check 'fees as issued over the listed cases (tblBizInvoice) vs journal RowType 1' (SumP @(Get-IncomeLines $true | Where-Object { (InRange $_.Date) -and $cset.ContainsKey($_.Doc.CaseID) -and (Cust-Match $_.Doc.CustomerID) }) 'Gross') $jt 0.01 'invoices' 'journal'
+  $incF = @(Get-IncomeLines $true | Where-Object { (InRange $_.Date) -and $cset.ContainsKey($_.Doc.CaseID) -and (Cust-Match $_.Doc.CustomerID) })
+  Add-Check 'fees as issued over the listed cases (tblBizInvoice, incl. the deposit line of deposit documents) vs journal RowType 1' ((SumP $incF 'Gross') + (SumP $incF 'DepPart')) $jt 0.01 'invoices' 'journal'
 }
 
 function Rep-Journal {
