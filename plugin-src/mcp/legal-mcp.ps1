@@ -31,7 +31,7 @@ $accReadMap = [ordered]@{
   case = @('Case', 'int'); customer_id = @('CustomerId', 'int'); name = @('Name', 'str')
 }
 $accWriteMap = [ordered]@{
-  case = @('Case', 'int'); id = @('Id', 'int'); date = @('Date', 'str'); notes = @('Notes', 'str'); to_party = @('To', 'str'); items = @('ItemsB64', 'b64json'); payments = @('PaymentsB64', 'b64json'); from_receipt = @('Receipt', 'int'); pay_id = @('PayId', 'int')
+  case = @('Case', 'int'); id = @('Id', 'int'); date = @('Date', 'str'); notes = @('Notes', 'str'); to_party = @('To', 'str'); items = @('ItemsB64', 'b64json'); payments = @('PaymentsB64', 'b64json'); from_receipt = @('Receipt', 'int'); pay_id = @('PayId', 'int'); temporary = @('Temporary', 'switch')
 }
 # argument name (as sent by the client) -> @(tool parameter, type)
 $argMap = [ordered]@{
@@ -84,6 +84,7 @@ function ArgSchema {
     limit = Prop 'integer' 'AccDocs: maximum number of documents'
     id = Prop 'integer' 'accounting: InvoiceID of a document (AccDoc, NewCreditDraft = the produced document to cancel, DeleteDraft = a draft created by this tool, LinkReceipt = the produced tax invoice to link)'
     from_receipt = Prop 'integer' 'accounting: InvoiceID of a PRODUCED receipt (type 4/5). NewTaxInvoiceDraft: the draft is created already linked to that receipt payment (invoice total must equal the payment). LinkReceipt: the receipt to link to the produced tax invoice given in id'
+    temporary = [ordered]@{ type = 'boolean'; description = 'NewReceiptDraft only: true creates a TEMPORARY receipt (type 5, e.g. for a postdated check) instead of a receipt (type 4)' }
     pay_id = Prop 'integer' 'accounting: PayID of the receipt payment to link (only when the receipt has more than one active payment)'
     year = Prop 'integer' 'AccReport: calendar year'
     month = Prop 'integer' 'AccReport: month 1-12 (with year)'

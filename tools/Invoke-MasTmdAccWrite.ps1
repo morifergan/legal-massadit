@@ -7,7 +7,7 @@
     NewDealInvoice          -Case <id> -Items <json>                      deal account (tblBizBillSlip + tblBizBillSlipCoins) + one charge act (kind 30) per item
     NewTaxInvoiceDraft      -Case <id> -Items <json>                      draft tax invoice (type 1), open debt (TotalPay = 0)
     NewTaxReceiptDraft      -Case <id> -Items <json> -Payments <json>     draft tax invoice / receipt (type 3), payments must equal the total
-    NewReceiptDraft         -Case <id> -Payments <json>                   draft receipt (type 4), amounts 0, TotalPay = payments
+    NewReceiptDraft         -Case <id> -Payments <json> [-Temporary]      draft receipt (type 4; -Temporary = temporary receipt, type 5), amounts 0, TotalPay = payments
     NewDepositReceiptDraft  -Case <id> -Payments <json>                   draft deposit receipt (type 13, IsDep, VAT exempt)
     NewCreditDraft          -Id <produced invoice id>                     draft credit invoice (type 2) for a produced document (full amount)
     DeleteDraft             -Id <draft id>                                deletes a draft created by this tool (never a produced document)
@@ -22,7 +22,7 @@
 [CmdletBinding()]
 param(
   [Parameter(Mandatory)][ValidateSet('NewDealInvoice','NewTaxInvoiceDraft','NewTaxReceiptDraft','NewReceiptDraft','NewDepositReceiptDraft','NewCreditDraft','DeleteDraft','LinkReceipt','NextDraftNumber')][string]$Action,
-  [int]$Case, [int]$Id, [int]$Receipt, [int]$PayId, [string]$Date, [string]$Notes, [string]$To, [string]$Items, [string]$ItemsB64, [string]$Payments, [string]$PaymentsB64,
+  [int]$Case, [int]$Id, [int]$Receipt, [int]$PayId, [switch]$Temporary, [string]$Date, [string]$Notes, [string]$To, [string]$Items, [string]$ItemsB64, [string]$Payments, [string]$PaymentsB64,
   [string]$DbPath, [string]$User = 'AccTool', [switch]$Apply
 )
 if ([Environment]::Is64BitProcess) {
@@ -307,7 +307,8 @@ function Do-NewDraft($kind) {
     }
     'NewReceiptDraft' {
       if ($pays.Count -eq 0) { throw 'Payments required' }
-      [void](New-InvoiceDraft 4 $case $when $null $pays 0)
+      # temporary receipt (type 5) is the same record as a receipt: amounts 0, TotalPay = payments, no journal row; only the type and its own number series differ (calibrated 23.11.2026, receipt 523 with a check)
+      [void](New-InvoiceDraft $(if ($Temporary) { 5 } else { 4 }) $case $when $null $pays 0)
     }
     'NewDepositReceiptDraft' {
       if ($pays.Count -eq 0) { throw 'Payments required' }

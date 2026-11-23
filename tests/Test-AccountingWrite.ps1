@@ -149,6 +149,11 @@ T 'LinkReceipt leaves amounts and journal alone' (([double](One "SELECT TotalSub
 $o = Run 'LinkReceipt' @('-Id',$inv3,'-Receipt',$rc3,'-Apply')
 T 'LinkReceipt twice is refused' ($o -match '\[ERROR\].*already linked')
 
+# 11c temporary receipt (type 5) with a check
+$o = Run 'NewReceiptDraft' @('-Case',$Case,'-PaymentsB64',(B64 @(@{ type = 'check'; amount = 100; num = '1234'; bank = 12; snif = '620'; account = '12345678'; date = '2026-12-15' })),'-Temporary','-Apply')
+$idT = [int](One "SELECT MAX(InvoiceID) FROM tblBizInvoice WHERE InvoiceTypeID=5")
+T 'temporary receipt draft: type 5, amounts 0, TotalPay 100, one check payment row, no journal' (($o -match '\[VERIFY\].*-> OK') -and ([double](One "SELECT TotalSub FROM tblBizInvoice WHERE InvoiceID=$idT") -eq 0) -and ([double](One "SELECT TotalPay FROM tblBizInvoice WHERE InvoiceID=$idT") -eq 100) -and ([int](One "SELECT PayType FROM tblBizPayments WHERE InvoiceID=$idT") -eq 0) -and ([string](One "SELECT CheckNum FROM tblBizPayments WHERE InvoiceID=$idT") -eq '1234') -and ([int](One "SELECT COUNT(*) FROM tblBizFinanceJournal WHERE RefInvoiceID=$idT") -eq 0))
+
 # 12 the read-only accounting reports still run on the written copy and see the drafts
 $ps = Join-Path $env:WINDIR 'SysWOW64\WindowsPowerShell\v1.0\powershell.exe'
 $rep = & $ps -NoProfile -File (Join-Path $root 'tools\Invoke-MasTmdAcc.ps1') -Action AccReport -Report control -Db $db 2>&1 | Out-String
