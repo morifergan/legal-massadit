@@ -84,7 +84,7 @@ T 'write tool created a deal account on the scratch copy' ($w -match '-> OK')
 $d2 = Rep $scr 'debtors'
 $sl = @((Sec $d2 'dealAccounts').rows)
 $totKey = Heb 0x05E1,0x05D4,0x22,0x05DB,0x20,0x05E4,0x05EA,0x05D5,0x05D7
-T 'debtors: an open deal account (236) is listed in its own section and is not added to the debts total' (($sl.Count -eq 1) -and ([double]$sl[0].open -eq 236) -and ([double]($d2.summary.PSObject.Properties | Where-Object { $_.Name -eq $totKey }).Value -eq 12692))
+T 'debtors: an open deal account (236) is listed in its own section and is not added to the debts total' (($sl.Count -eq 1) -and ([double]$sl[0].open -eq 236) -and ([double]($d2.summary.PSObject.Properties | Where-Object { $_.Name -eq $totKey }).Value -eq 14892))
 T 'debtors: deal account count matches SQL' (AllMatch $d2)
 # ---- a tax invoice/receipt credited by Legal's credit route (the original stays "produced", its payment rows are marked deleted, nothing is cancelled)
 $cr = Join-Path $root 'work\scratch\cal-credited.mdb'; Copy-Item -LiteralPath $cal -Destination $cr -Force

@@ -166,7 +166,7 @@ function Show-Summary {
   Write-Host ("  5) VAT %             : $($S.Vat)")
   Write-Host ("  6) Event location    : " + $(if ($S.EventLocationId -ne '') { $S.EventLocationId } else { '(none)' }))
   Write-Host ("  7) Backups           : keep $($S.BackupsToKeep) in " + $(if ($S.BackupDir) { $S.BackupDir } else { '<tool folder>\backups' }))
-  Write-Host ("  8) Source folders    : " + $(if (@($S.SourceRoots).Count) { (@($S.SourceRoots) -join ' ; ') } else { '(default: <Desktop>\' + [string]::Join('', [char[]](0x05DC,0x05E7,0x05D5,0x05D7,0x05D5,0x05EA,0x20,0x05E2,0x05D1,0x05E8)) + ')' }))
+  Write-Host ("  8) Source folders    : " + $(if (@($S.SourceRoots).Count) { (@($S.SourceRoots) -join ' ; ') } else { '(not set - set it with -SourceRoot)' }))
 }
 if ($ShowSettings) { if ($firstRun) { Write-Host 'NO SAVED SETTINGS YET (first-time setup not done).' } else { Show-Summary }; exit 0 }
 if ($Auto) {

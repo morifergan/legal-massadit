@@ -1,6 +1,6 @@
 ﻿<#
   Tests for tools\Invoke-MasTmdAccWrite.ps1 on a SCRATCH copy of work\MasTmd-acc-cal-base.mdb (the original copy is never written).
-  Run with 32-bit Windows PowerShell:  & "$env:WINDIR\SysWOW64\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -File tests\Test-AccountingWrite.ps1
+  Run with 32-bit Windows PowerShell:  & "$env:WINDIR[PASS]ysWOW64\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -File tests\Test-AccountingWrite.ps1
 #>
 $ErrorActionPreference = 'Stop'
 if ([Environment]::Is64BitProcess) { & (Join-Path $env:WINDIR 'SysWOW64\WindowsPowerShell\v1.0\powershell.exe') -NoProfile -File $PSCommandPath; exit $LASTEXITCODE }
@@ -32,7 +32,7 @@ T 'next draft number is -8 (drafts -1..-7 exist)' ($o -match 'next draft number:
 # 2 dry-run writes nothing
 $before = [int](One 'SELECT COUNT(*) FROM tblBizInvoice')
 $o = Run 'NewTaxInvoiceDraft' @('-Case',$Case,'-ItemsB64',(B64 @(@{ desc = 'x'; price = 100 })))
-T 'dry-run prints [PLAN] and writes nothing' (($o -match '\[PLAN\] INSERT tblBizInvoice') -and ($before -eq [int](One 'SELECT COUNT(*) FROM tblBizInvoice')))
+T 'dry-run prints \[PLAN\] and writes nothing' (($o -match '\[PLAN\] INSERT tblBizInvoice') -and ($before -eq [int](One 'SELECT COUNT(*) FROM tblBizInvoice')))
 
 # 3 tax invoice draft, excl VAT
 $o = Run 'NewTaxInvoiceDraft' @('-Case',$Case,'-ItemsB64',(B64 @(@{ desc = 'fee'; price = 100 })),'-Apply')
@@ -113,6 +113,41 @@ $o = Run 'NewTaxInvoiceDraft' @('-Case',$Case,'-ItemsB64',(B64 @(@{ desc = 'x'; 
 T 'unsupported product refused' ($o -match '\[ERROR\].*not supported')
 $o = Run 'NewDealInvoice' @('-Case',$Case,'-ItemsB64',(B64 @(@{ kind = 'deposit'; amount = 100 })),'-Apply')
 T 'a deposit line in a deal account is refused (nothing written)' (($o -match '\[ERROR\]') -and ([int](One 'SELECT COUNT(*) FROM tblBizBillSlip') -eq ($slips0 + 1)))
+
+# 11b linking a tax invoice to a receipt payment (calibrated on invoice 503 / receipt 502: three link fields)
+function Exec($sql) { $cn = New-Object System.Data.OleDb.OleDbConnection("Provider=Microsoft.Jet.OLEDB.4.0;Data Source=$db;Jet OLEDB:Database Password=laroche"); $cn.Open(); try { $c = $cn.CreateCommand(); $c.CommandText = $sql; [void]$c.ExecuteNonQuery() } finally { $cn.Close() } }
+function MakeReceipt($amount) {
+  $o = Run 'NewReceiptDraft' @('-Case',$Case,'-PaymentsB64',(B64 @(@{ type = 'cash'; amount = $amount })),'-Apply')
+  $rid = [int](One "SELECT MAX(InvoiceID) FROM tblBizInvoice WHERE InvoiceTypeID=4")
+  Exec "UPDATE tblBizInvoice SET IsProduced=True, InvoiceNum=900 WHERE InvoiceID=$rid"
+  $rid
+}
+$rcDraftId = 0
+$o = Run 'NewReceiptDraft' @('-Case',$Case,'-PaymentsB64',(B64 @(@{ type = 'cash'; amount = 118 })),'-Apply'); $rcDraftId = [int](One "SELECT MAX(InvoiceID) FROM tblBizInvoice WHERE InvoiceTypeID=4")
+$o = Run 'NewTaxInvoiceDraft' @('-Case',$Case,'-ItemsB64',(B64 @(@{ desc = 'fee'; price = 100 })),'-Receipt',$rcDraftId,'-Apply')
+T 'from_receipt refused when the receipt is still a draft' ($o -match '\[ERROR\].*not produced')
+Exec "DELETE FROM tblBizPayments WHERE InvoiceID=$rcDraftId"; Exec "DELETE FROM tblBizInvoice WHERE InvoiceID=$rcDraftId"
+$rc1 = MakeReceipt 118
+$pay1 = [int](One "SELECT PayID FROM tblBizPayments WHERE InvoiceID=$rc1")
+$o = Run 'NewTaxInvoiceDraft' @('-Case',$Case,'-ItemsB64',(B64 @(@{ desc = 'fee'; price = 100 })),'-Receipt',$rc1,'-Apply')
+$inv1 = [int](One "SELECT MAX(InvoiceID) FROM tblBizInvoice WHERE InvoiceTypeID=1")
+T 'from_receipt: draft created already linked (parent receipt, parent payment, payment.ParentPayID = invoice), TotalPay 0' (($o -match '\[VERIFY\].*-> OK') -and ([int](One "SELECT InvoiceParentID FROM tblBizInvoice WHERE InvoiceID=$inv1") -eq $rc1) -and ([int](One "SELECT InvoiceParentPayID FROM tblBizInvoice WHERE InvoiceID=$inv1") -eq $pay1) -and ([int](One "SELECT ParentPayID FROM tblBizPayments WHERE PayID=$pay1") -eq $inv1) -and ([double](One "SELECT TotalPay FROM tblBizInvoice WHERE InvoiceID=$inv1") -eq 0))
+$o = Run 'NewTaxInvoiceDraft' @('-Case',$Case,'-ItemsB64',(B64 @(@{ desc = 'fee'; price = 100 })),'-Receipt',$rc1,'-Apply')
+T 'from_receipt: a payment that is already linked is refused' ($o -match '\[ERROR\].*already linked')
+$rc2 = MakeReceipt 50
+$o = Run 'NewTaxInvoiceDraft' @('-Case',$Case,'-ItemsB64',(B64 @(@{ desc = 'fee'; price = 100 })),'-Receipt',$rc2,'-Apply')
+T 'from_receipt: a payment that differs from the invoice total is refused' ($o -match '\[ERROR\].*must equal')
+$rc3 = MakeReceipt 118
+$o = Run 'NewTaxInvoiceDraft' @('-Case',$Case,'-ItemsB64',(B64 @(@{ desc = 'fee'; price = 100 })),'-Apply'); $inv3 = [int](One "SELECT MAX(InvoiceID) FROM tblBizInvoice WHERE InvoiceTypeID=1")
+$o = Run 'LinkReceipt' @('-Id',$inv3,'-Receipt',$rc3,'-Apply')
+T 'LinkReceipt refuses a draft invoice' ($o -match '\[ERROR\].*draft')
+Exec "UPDATE tblBizInvoice SET IsProduced=True, InvoiceNum=901 WHERE InvoiceID=$inv3"
+$pay3 = [int](One "SELECT PayID FROM tblBizPayments WHERE InvoiceID=$rc3")
+$o = Run 'LinkReceipt' @('-Id',$inv3,'-Receipt',$rc3,'-Apply')
+T 'LinkReceipt links a produced invoice to the receipt payment (three fields) and verifies' (($o -match '\[VERIFY\].*-> OK') -and ([int](One "SELECT InvoiceParentID FROM tblBizInvoice WHERE InvoiceID=$inv3") -eq $rc3) -and ([int](One "SELECT InvoiceParentPayID FROM tblBizInvoice WHERE InvoiceID=$inv3") -eq $pay3) -and ([int](One "SELECT ParentPayID FROM tblBizPayments WHERE PayID=$pay3") -eq $inv3))
+T 'LinkReceipt leaves amounts and journal alone' (([double](One "SELECT TotalSub FROM tblBizInvoice WHERE InvoiceID=$inv3") -eq 118) -and ([double](One "SELECT TotalPay FROM tblBizInvoice WHERE InvoiceID=$inv3") -eq 0) -and ([int](One "SELECT COUNT(*) FROM tblBizFinanceJournal WHERE HeshbonitID=$inv3") -eq 0))
+$o = Run 'LinkReceipt' @('-Id',$inv3,'-Receipt',$rc3,'-Apply')
+T 'LinkReceipt twice is refused' ($o -match '\[ERROR\].*already linked')
 
 # 12 the read-only accounting reports still run on the written copy and see the drafts
 $ps = Join-Path $env:WINDIR 'SysWOW64\WindowsPowerShell\v1.0\powershell.exe'

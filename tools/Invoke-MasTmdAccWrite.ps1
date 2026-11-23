@@ -11,6 +11,7 @@
     NewDepositReceiptDraft  -Case <id> -Payments <json>                   draft deposit receipt (type 13, IsDep, VAT exempt)
     NewCreditDraft          -Id <produced invoice id>                     draft credit invoice (type 2) for a produced document (full amount)
     DeleteDraft             -Id <draft id>                                deletes a draft created by this tool (never a produced document)
+    LinkReceipt             -Id <produced tax invoice> -Receipt <produced receipt> [-PayId n]   link only (InvoiceParentID, InvoiceParentPayID, payment.ParentPayID)
     NextDraftNumber                                                       the next negative draft number
 
   Items   : [{"desc":"text","qty":1,"price":100,"vat":"excl|incl","product":8}]   fees only; a deposit line is {"kind":"deposit","amount":500}
@@ -20,8 +21,8 @@
 #>
 [CmdletBinding()]
 param(
-  [Parameter(Mandatory)][ValidateSet('NewDealInvoice','NewTaxInvoiceDraft','NewTaxReceiptDraft','NewReceiptDraft','NewDepositReceiptDraft','NewCreditDraft','DeleteDraft','NextDraftNumber')][string]$Action,
-  [int]$Case, [int]$Id, [string]$Date, [string]$Notes, [string]$To, [string]$Items, [string]$ItemsB64, [string]$Payments, [string]$PaymentsB64,
+  [Parameter(Mandatory)][ValidateSet('NewDealInvoice','NewTaxInvoiceDraft','NewTaxReceiptDraft','NewReceiptDraft','NewDepositReceiptDraft','NewCreditDraft','DeleteDraft','LinkReceipt','NextDraftNumber')][string]$Action,
+  [int]$Case, [int]$Id, [int]$Receipt, [int]$PayId, [string]$Date, [string]$Notes, [string]$To, [string]$Items, [string]$ItemsB64, [string]$Payments, [string]$PaymentsB64,
   [string]$DbPath, [string]$User = 'AccTool', [switch]$Apply
 )
 if ([Environment]::Is64BitProcess) {
@@ -173,7 +174,7 @@ function Insert-Payments($invoiceId,$pays) {
     [void](Do-Insert 'tblBizPayments' $row)
   }
 }
-function New-InvoiceDraft($type,$case,$when,$calc,$pays,$parent) {
+function New-InvoiceDraft($type,$case,$when,$calc,$pays,$parent,$parentPay = 0) {
   $rate = Get-VatRate; $num = Next-DraftNum
   $to = $(if ($To) { $To } else { "$($case.Lname) $($case.Pname)".Trim() })
   $row = [ordered]@{
@@ -186,6 +187,7 @@ function New-InvoiceDraft($type,$case,$when,$calc,$pays,$parent) {
   if ($calc -and $calc.Net -gt 0) { $row['CostWh'] = $calc.Net; $row['TotalNoIva'] = $calc.Net; $row['TotalIva'] = $calc.Iva; $row['TotalSub'] = $calc.Gross; $row['TotalNoIvaAfterDiscount'] = $calc.Net }
   if ($calc -and $calc.Deposit -gt 0) { $row['IvaDep'] = $calc.Deposit; $row['TotalIvaExempled'] = $calc.Deposit; $row['TotalSub'] = Rnd2 ($calc.Gross + $calc.Deposit); $row['IsDep'] = $true }
   if ($parent) { $row['InvoiceParentID'] = $parent }
+  if ($parentPay) { $row['InvoiceParentPayID'] = $parentPay }
   $paid = 0.0; foreach ($p in @($pays)) { $paid += $p.Amount }
   if ($paid -gt 0) { $row['TotalPay'] = Rnd2 $paid }
   $id = Do-Insert 'tblBizInvoice' $row
@@ -232,6 +234,48 @@ function Do-NewDealInvoice {
   $script:Out['slipId'] = $slipId; $script:Out['slipNum'] = $slipNum; $script:Out['net'] = $calc.Net; $script:Out['vat'] = $calc.Iva; $script:Out['gross'] = $calc.Gross; $script:Out['acts'] = $actIds
   Say "[NOTE] deal account: shekel fee lines only; the charges are linked to the slip (BillSlipID) like Legal does. Verified against the 22.11.2026 calibration."
 }
+# A receipt (type 4) or temporary receipt (5) payment that a tax invoice is settled by. Legal links them with three fields (calibrated 22.11.2026, invoice 503 / receipt 502):
+#   invoice.InvoiceParentID = the receipt, invoice.InvoiceParentPayID = the payment row, payment.ParentPayID = the invoice.
+function Resolve-ReceiptPayment($receiptId,$case,[double]$gross,$payId) {
+  $r = (Q "SELECT * FROM tblBizInvoice WHERE InvoiceID=$receiptId").Rows
+  if ($r.Count -eq 0) { throw "Receipt $receiptId not found" }; $rc = $r[0]
+  if ([int]$rc.InvoiceTypeID -notin 4,5) { throw "Document $receiptId is not a receipt (type 4) or temporary receipt (5)" }
+  if (-not [bool]$rc.IsProduced) { throw "Receipt $receiptId was not produced yet: produce it in Legal first" }
+  if ([bool](Nz $rc.IsDeleted $false)) { throw "Receipt $receiptId is cancelled" }
+  if ([int]$rc.CaseID -ne [int]$case.CaseID) { throw "Receipt $receiptId belongs to another case" }
+  $pays = @((Q "SELECT * FROM tblBizPayments WHERE InvoiceID=$receiptId AND InOutFlag=1 AND PayIsDeleted=False").Rows)
+  if ($payId) { $pays = @($pays | Where-Object { [int]$_.PayID -eq $payId }); if ($pays.Count -eq 0) { throw "Payment $payId is not an active payment of receipt $receiptId" } }
+  elseif ($pays.Count -ne 1) { throw "Receipt $receiptId has $($pays.Count) payments: pass -PayId (pay_id) to choose one" }
+  $pay = $pays[0]
+  if ([int](Nz $pay.ParentPayID 0) -gt 0) { throw "Payment $($pay.PayID) is already linked to invoice $($pay.ParentPayID)" }
+  if ([int](Nz (Q "SELECT COUNT(*) AS n FROM tblBizInvoice WHERE InvoiceParentID=$receiptId AND InvoiceParentPayID=$($pay.PayID)").Rows[0].n 0) -gt 0) { throw "Payment $($pay.PayID) is already used by another invoice" }
+  if ([math]::Abs([double]$pay.TotalPay - $gross) -gt 0.005) { throw "The payment ($($pay.TotalPay)) must equal the invoice total ($gross): partial linking was not calibrated" }
+  $pay
+}
+function Do-LinkReceipt {
+  if (-not $Id) { throw '-Id (the produced tax invoice) required' }; if (-not $Receipt) { throw '-Receipt (the produced receipt) required' }
+  $r = (Q "SELECT * FROM tblBizInvoice WHERE InvoiceID=$Id").Rows
+  if ($r.Count -eq 0) { throw "Invoice $Id not found" }; $inv = $r[0]
+  if ([int]$inv.InvoiceTypeID -ne 1) { throw 'Only a tax invoice (type 1) is linked to a receipt (a tax invoice/receipt already carries its own payment)' }
+  if (-not [bool]$inv.IsProduced) { throw 'The invoice is a draft: create it with from_receipt instead' }
+  if ([bool](Nz $inv.IsDeleted $false)) { throw 'The invoice is cancelled' }
+  if ([int](Nz $inv.InvoiceParentID 0) -gt 0) { throw "The invoice is already linked (parent $($inv.InvoiceParentID))" }
+  if ([double](Nz $inv.IvaDep 0) -gt 0) { throw 'Linking a deposit document was not calibrated' }
+  if ([int](Nz (Q "SELECT COUNT(*) AS n FROM tblBizInvoice WHERE InvoiceParentID=$Id AND InvoiceTypeID=2").Rows[0].n 0) -gt 0) { throw 'The invoice is credited' }
+  $case = Get-CaseInfo ([int]$inv.CaseID)
+  $pay = Resolve-ReceiptPayment $Receipt $case ([double]$inv.TotalSub) $PayId
+  Do-Update 'tblBizInvoice' ([ordered]@{ InvoiceParentID = $Receipt; InvoiceParentPayID = [int]$pay.PayID }) 'InvoiceID' $Id
+  Do-Update 'tblBizPayments' ([ordered]@{ ParentPayID = $Id }) 'PayID' ([int]$pay.PayID)
+  $script:Out['invoiceId'] = $Id; $script:Out['receiptId'] = $Receipt; $script:Out['payId'] = [int]$pay.PayID; $script:Out['amount'] = [double]$pay.TotalPay
+  Say '[NOTE] link only: three fields (invoice.InvoiceParentID, invoice.InvoiceParentPayID, payment.ParentPayID). Amounts, journal and the signed file are not touched.'
+}
+function Verify-Link {
+  $i = (Q "SELECT InvoiceParentID,InvoiceParentPayID,TotalSub,IsProduced FROM tblBizInvoice WHERE InvoiceID=$($script:Out['invoiceId'])").Rows[0]
+  $p = (Q "SELECT ParentPayID,InvoiceID FROM tblBizPayments WHERE PayID=$($script:Out['payId'])").Rows[0]
+  $ok = ([int]$i.InvoiceParentID -eq $script:Out['receiptId']) -and ([int]$i.InvoiceParentPayID -eq $script:Out['payId']) -and ([int]$p.ParentPayID -eq $script:Out['invoiceId']) -and ([int]$p.InvoiceID -eq $script:Out['receiptId'])
+  Say ("[VERIFY] invoice {0} -> receipt {1} payment {2} | payment.ParentPayID={3} -> {4}" -f $script:Out['invoiceId'],$i.InvoiceParentID,$i.InvoiceParentPayID,$p.ParentPayID,$(if ($ok) { 'OK' } else { 'MISMATCH' }))
+  if (-not $ok) { throw 'Post-write verification failed' }
+}
 function Do-NewDraft($kind) {
   if (-not $Case) { throw '-Case required' }
   $case = Get-CaseInfo $Case; $rate = Get-VatRate; $when = Parse-Date $Date
@@ -241,7 +285,16 @@ function Do-NewDraft($kind) {
       $calc = Calc-Fees (Decode-Json $Items $ItemsB64) $rate
       if ($calc.Net -le 0 -and $calc.Deposit -le 0) { throw 'No items' }
       if ($pays.Count -gt 0) { throw 'A tax invoice draft has no payments (use NewTaxReceiptDraft)' }
-      [void](New-InvoiceDraft 1 $case $when $calc @() 0)
+      if ($Receipt) {
+        $pay = Resolve-ReceiptPayment $Receipt $case $calc.Gross $PayId
+        $script:LinkPayId = [int]$pay.PayID
+        $newId = New-InvoiceDraft 1 $case $when $calc @() $Receipt ([int]$pay.PayID)
+        Do-Update 'tblBizPayments' ([ordered]@{ ParentPayID = $newId }) 'PayID' ([int]$pay.PayID)
+        $script:Out['linkedReceipt'] = $Receipt; $script:Out['linkedPayId'] = [int]$pay.PayID
+        Say '[NOTE] the draft is created already linked to the receipt payment (like Legal issuing an invoice from a receipt payment): the invoice stays unpaid itself (TotalPay 0) and produces as settled by the receipt.'
+      } else {
+        [void](New-InvoiceDraft 1 $case $when $calc @() 0)
+      }
     }
     'NewTaxReceiptDraft' {
       $calc = Calc-Fees (Decode-Json $Items $ItemsB64) $rate
@@ -326,11 +379,12 @@ try {
     'NewDealInvoice' { Do-NewDealInvoice }
     'NewCreditDraft' { Do-NewCreditDraft }
     'DeleteDraft' { Do-DeleteDraft }
+    'LinkReceipt' { Do-LinkReceipt }
     default { Do-NewDraft $Action }
   }
   if (-not $script:Apply -and $script:Out.Count -gt 0) { Say ("[SUMMARY] $Action : " + (($script:Out.Keys | Where-Object { $_ -notin 'invoiceId','slipId','acts' } | ForEach-Object { "$_=$($script:Out[$_])" }) -join '; ')) }
   if ($script:Apply) {
-    if ($Action -eq 'NewDealInvoice') { Verify-Deal } elseif ($Action -ne 'DeleteDraft' -and $Action -ne 'NextDraftNumber') { Verify-Draft }
+    if ($Action -eq 'NewDealInvoice') { Verify-Deal } elseif ($Action -eq 'LinkReceipt') { Verify-Link } elseif ($Action -ne 'DeleteDraft' -and $Action -ne 'NextDraftNumber') { Verify-Draft }
     $script:Tx.Commit(); $script:Tx = $null
     $o = [ordered]@{ time = (Get-Date).ToString('s'); action = $Action; applied = $true; db = $DbPath }
     foreach ($k in $script:Out.Keys) { $o[$k] = $script:Out[$k] }

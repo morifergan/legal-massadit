@@ -30,7 +30,7 @@
     SetKind -Act <id> -Kind <id|name>           changes the kind (ActKindID) of an existing document (not calendar events); nothing else is touched
     NewVersion -Act <doc> [-File <new file>]    creates a new version of a document like Legal's version dialog: new act (same kind/title), old act becomes kind 54, tblCaseActVer link, old file copied to VerFiles
     LinkVersion -Act <old doc> -Child <newer doc>   makes an existing document the newer version of another (old one becomes kind 54 + tblCaseActVer row + copy in VerFiles); nothing is deleted
-    ScanClientFolder -Case <root case> -Source <local client folder>   READ-ONLY: compares the local client folder with the case in Legal (compact: acts, local files, MATCH / LOCAL_ONLY / LEGAL_ONLY, same-basename and same-size groups). -Source must be under an allowed source folder (setting SourceRoots; default Desktop\לקוחות עבר)
+    ScanClientFolder -Case <root case> -Source <local client folder>   READ-ONLY: compares the local client folder with the case in Legal (compact: acts, local files, MATCH / LOCAL_ONLY / LEGAL_ONLY, same-basename and same-size groups). -Source must be under an allowed source folder (setting SourceRoots, set with the setup: source_root)
     OrganizeCase -Case <root case> -PlanFile <json in the tool's plans folder>   one plan = many steps (NewSubfolder, SetKind, Rename, Move, AddDocument, LinkVersion; never Delete), ONE backup, steps run in order, stops at the first failure. Dry-run = full simulation on a scratch copy of the database (nothing is written, no file is touched). Idempotent: steps that are already satisfied are SKIPped.
     SetCase -Case <root case or sub-folder> -Fields <json>   edits the fields of the case screen (פרטי תיק): column -> value (null/empty clears); shows old -> new; unverified screen mappings are flagged [WARN]; also tblCaseDetail.CaseHashTags. Not editable here (with the reason in the error): customer link, case number, case type, status/close date, stage, creator
     AddSide -Case <id> -Fields <json>           adds an additional side of the case (tblCaseSides: TypeID from tblBankCaseSides, Lname, Pname, Notes, CustomerID_Link). The main opposing party / opposing lawyer of the case screen are SetCase fields LeasCustID / OtherLawID
@@ -869,12 +869,11 @@ function Do-NewCustomer {
 }
 # ---------------- client folder scan + one-shot organize plan (spec OrganizeCase 1.0) ----------------
 # Source folders the tool may read files from (AddDocument inside a plan, ScanClientFolder). Setting SourceRoots (array) in the settings file,
-# set through the setup (-SourceRoot); default: <Desktop>\לקוחות עבר of the current Windows user.
+# set through the setup (-SourceRoot). There is no default folder: until one is set, ScanClientFolder / AddDocument are refused.
 function Get-SourceRoots {
   $r = New-Object System.Collections.ArrayList
   $pr = $script:Cfg.PSObject.Properties['SourceRoots']
   if ($null -ne $pr -and $null -ne $pr.Value) { foreach ($x in @($pr.Value)) { if ("$x".Trim()) { [void]$r.Add("$x".Trim().TrimEnd('\','/')) } } }
-  if ($r.Count -eq 0) { foreach ($d in @([Environment]::GetFolderPath('Desktop'), (Join-Path $env:USERPROFILE 'Desktop'))) { if ($d) { [void]$r.Add((Join-Path $d ([string]::Join('', [char[]](0x05DC,0x05E7,0x05D5,0x05D7,0x05D5,0x05EA,0x20,0x05E2,0x05D1,0x05E8)))) ) } } }
   @($r | Select-Object -Unique)
 }
 function Assert-SourcePath([string]$p) {
@@ -884,6 +883,7 @@ function Assert-SourcePath([string]$p) {
     $rf = [IO.Path]::GetFullPath($root).TrimEnd('\')
     if ($full.Equals($rf, [StringComparison]::OrdinalIgnoreCase) -or $full.StartsWith($rf + '\', [StringComparison]::OrdinalIgnoreCase)) { return $full }
   }
+  if (@(Get-SourceRoots).Count -eq 0) { throw "No source folder is set. Ask the user for the folder that holds the client files and set it with the setup (source_root): $p" }
   throw "Path is outside the allowed source folders ($((Get-SourceRoots) -join '; ')): $p  (change them with the setup: source_root)"
 }
 function Get-CaseTreeIds([int]$rootId) {

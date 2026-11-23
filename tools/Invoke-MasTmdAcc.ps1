@@ -305,7 +305,7 @@ function Add-CommonFilters { Add-Filter 'customerId' $(if ($CustomerId -ge 0) { 
 # open = gross - linked credit notes - paid (TotalPay of a type-3 doc + linked receipts type 4) - unlinked receipts allocated FIFO
 function Get-OpenDebts([switch]$IncludeSettled) {
   if (-not $script:OpenCache) {
-    $open = @{}; $script:Unapplied = [decimal]0; $script:RcUsed = @{}
+    $open = @{}; $script:Unapplied = [decimal]0; $script:UnappliedList = @(); $script:RcUsed = @{}
     # linked credit notes / receipts indexed by parent once (the per-document scans were quadratic)
     $credBy = @{}; $recBy = @{}
     foreach ($x in $script:Docs) {
@@ -335,6 +335,9 @@ function Get-OpenDebts([switch]$IncludeSettled) {
     foreach ($rc in @($script:Docs | Where-Object { $_.Type -in 2,4 -and $_.Status -eq 'produced' -and $_.Date.Date -le $script:AsOfD -and ($_.ParentID -le 0 -or -not $script:DocById.ContainsKey($_.ParentID)) -and $(if ($_.Type -eq 2) { $_.Gross } else { $_.Paid }) -gt 0 } | Sort-Object Date)) {
       $left = $(if ($rc.Type -eq 2) { $rc.Gross } else { $rc.Paid - $(if ($script:RcUsed.ContainsKey($rc.Id)) { $script:RcUsed[$rc.Id] } else { [decimal]0 }) })
       if ($left -le 0) { continue }
+      # a receipt (type 4) that no invoice points to is NOT guessed onto the oldest invoice: Legal itself leaves the invoice open until it is linked
+      # (invoice side InvoiceParentID/InvoiceParentPayID: "הפק חשבונית" from the payment, or "חן תואם"). It is listed as unapplied instead.
+      if ($rc.Type -eq 4) { $script:Unapplied += $left; $script:UnappliedList += [pscustomobject]@{ CaseID = $rc.CaseID; CustomerID = $rc.CustomerID; Text = ("קבלה $($rc.Num) ({0})" -f (FV $left)) }; continue }
       foreach ($o in @($open.Values | Where-Object { $_.Doc.Type -eq 1 -and $_.Doc.CustomerID -eq $rc.CustomerID -and $_.Open -gt 0.009 } | Sort-Object { $_.Doc.Date })) {
         if ($left -le 0) { break }
         $x = [math]::Min($left, $o.Open); $o.Open -= $x; $left -= $x
@@ -558,6 +561,8 @@ function Do-Case {
   Add-Sum 'פקדון נכנס' $tr.In; Add-Sum 'פקדון יצא ללקוח' $tr.Out; Add-Sum 'שכ"ט ששולם מהפקדון' $tr.FeeFromDep; Add-Sum 'יתרת פקדון' $tr.Balance
   $openD = @((Get-OpenDebts) | Where-Object { $_.Doc.CaseID -eq $cid })
   Add-Sum 'חוב פתוח' (SumP $openD 'Open')
+  $unRc = @($script:UnappliedList | Where-Object { $_.CaseID -eq $cid })
+  if ($unRc.Count) { Add-Warn ("קבלות שאינן מקושרות לאף חשבונית מס ולכן לא נוכו מהחוב הפתוח: {0}. בליגל החשבונית נשארת פתוחה עד שמקשרים (הפק חשבונית מהתשלום, או חן תואם)" -f ((@($unRc | ForEach-Object { $_.Text })) -join ', ')) }
   $rows = foreach ($o in $openD) { [ordered]@{ id = $o.Doc.Id; doc = (DocRef $o.Doc); date = $o.Doc.Date; gross = $o.Gross; credited = $o.Credited; paid = ($o.Paid + $o.Allocated); open = $o.Open; days = [int]($script:AsOfD - $o.Doc.Date.Date).TotalDays } }
   Add-Section 'open' 'חובות פתוחים' ([ordered]@{ id = 'ID'; doc = 'מסמך'; date = 'תאריך'; gross = 'ברוטו'; credited = 'זוכה'; paid = 'שולם'; open = 'פתוח'; days = 'ימים' }) $rows
   $docs = @($script:Docs | Where-Object { $_.CaseID -eq $cid } | Sort-Object Date, Id)
@@ -593,9 +598,9 @@ function Rep-Debtors {
   $cr = foreach ($g in ($rows | Group-Object { $_.customerId })) { $x = [ordered]@{ customer = $g.Group[0].customer; customerId = [int]$g.Name; docs = $g.Count; '0-30' = [decimal]0; '31-60' = [decimal]0; '61-90' = [decimal]0; '90+' = [decimal]0; total = [decimal]0 }; foreach ($r in $g.Group) { $x[$r.bucket] += $r.open; $x.total += $r.open }; $x }
   Add-Section 'byCustomer' 'לפי לקוח וגיול' ([ordered]@{ customer = 'לקוח'; customerId = 'מס׳ לקוח'; docs = 'מסמכים'; '0-30' = '0-30'; '31-60' = '31-60'; '61-90' = '61-90'; '90+' = '90+'; total = 'סה"כ' }) @($cr | Sort-Object { -$_.total }) ([ordered]@{ customer = 'סה"כ'; docs = @($rows).Count; '0-30' = $b['0-30']; '31-60' = $b['31-60']; '61-90' = $b['61-90']; '90+' = $b['90+']; total = (SumP $rows 'open') })
   foreach ($k in $b.Keys) { Add-Sum "גיול $k" $b[$k] }; Add-Sum 'סה"כ פתוח' (SumP $rows 'open'); Add-Sum 'מסמכים פתוחים' @($rows).Count
-  if ($script:Unapplied -gt 0) { Add-Warn ("קבלות (סוג 4) לא מקושרות שלא נמצאה להן חשבונית מס פתוחה: {0}" -f (FV $script:Unapplied)) }
+  if ($script:Unapplied -gt 0) { Add-Warn ("קבלות (סוג 4) שאינן מקושרות לאף חשבונית מס, ולכן לא נוכו מהחוב הפתוח: {0} ({1}). בליגל החשבונית נשארת פתוחה עד שמקשרים (הפק חשבונית מהתשלום, או חן תואם)" -f (FV $script:Unapplied), (@($script:UnappliedList | ForEach-Object { $_.Text }) -join ', ')) }
   if ($script:UnappliedCredit -gt 0) { Add-Warn ("זיכויים (סוג 2) לא מקושרים שלא נמצאה להם חשבונית מס פתוחה של אותו לקוח (כנראה זיכוי לחשבונית מס/קבלה ששולמה): {0}" -f (FV $script:UnappliedCredit)) }
-  Add-Note 'פתוח = ברוטו פחות זיכויים מקושרים (סוג 2, InvoiceParentID) פחות תקבולים (TotalPay של חשבונית מס/קבלה, קבלות מקושרות). זיכויים וקבלות בלי InvoiceParentID מוקצים FIFO לחשבוניות המס הפתוחות של אותו לקוח (מסומן בעמודת הערה). גיול לפי תאריך המסמך.'
+  Add-Note 'פתוח = ברוטו פחות זיכויים מקושרים (סוג 2, InvoiceParentID) פחות תקבולים (TotalPay של חשבונית מס/קבלה, קבלות מקושרות). זיכויים בלי InvoiceParentID מוקצים FIFO (קבלות לא מקושרות לא מנוכות, אלא מדווחות באזהרה) לחשבוניות המס הפתוחות של אותו לקוח (מסומן בעמודת הערה). גיול לפי תאריך המסמך.'
   # deal accounts (tblBizBillSlip): a demand for payment, not a tax document; open until a tax invoice is produced from it (tblBizInvoiceSlipLink, Payed)
   $slipsOpen = @($script:Slips | Where-Object { -not $_.Deleted -and $_.Total -gt 0 -and $_.Date -and $_.Date.Date -le $script:AsOfD -and (InRange $_.Date) -and (Cust-Match $_.CustomerID) -and (Case-Match $_.CaseID) -and ($_.Total - $_.Payed) -gt 0.009 })
   $srows = foreach ($s in ($slipsOpen | Sort-Object Date)) {
@@ -608,7 +613,7 @@ function Rep-Debtors {
     Add-Check 'open deal accounts (report) vs SQL COUNT(tblBizBillSlip not deleted, SlipTotal>Payed)' @($srows).Count (QScalar ("SELECT COUNT(*) FROM tblBizBillSlip WHERE IsDeleted=False AND SlipTotal>0 AND SlipTotal-Payed>0.009 AND SlipDate<$(JDate $script:AsOfD.AddDays(1))" + (JWhere 'SlipDate'))) 0 'report' 'SQL'
   }
   Add-Note 'חשבון עסקה (tblBizBillSlip, נוצר מחיובים שהוגשו בתיק) מתגלגל לחשבונית מס דרך tblBizInvoiceSlipLink ו-Payed; אין לו שורת יומן ולא מספר מס. מוצג בנפרד ולא נספר כחוב.'
-  Add-Note 'קבלה (סוג 4) וקבלה זמנית (5) סוגרות חוב רק כשחשבונית מס הופקה ממנה (InvoiceParentID של החשבונית = הקבלה, InvoiceParentPayID = התשלום). קבלה שאין חשבונית שהופקה ממנה מוקצית FIFO. חשבונית מס שבוטלה בזיכוי (IsDeleted) לא נחשבת חוב.'
+  Add-Note 'קבלה (סוג 4) וקבלה זמנית (5) סוגרות חוב רק כשחשבונית מס הופקה ממנה (InvoiceParentID של החשבונית = הקבלה, InvoiceParentPayID = התשלום). קבלה שאין חשבונית שהופקה ממנה אינה מנוכה מהחוב ומופיעה באזהרה (ליגל לא מקצה אותה לחשבונית). חשבונית מס שבוטלה בזיכוי (IsDeleted) לא נחשבת חוב.'
   # check 1 (journal): tax invoices type 1 incl. linked credit notes, taken from the journal, minus FIFO credits and receipts applied = open of type 1
   $all = @((Get-OpenDebts -IncludeSettled) | Where-Object { $_.Doc.Type -eq 1 -and (& $flt $_.Doc) })
   $ids1 = @{}; foreach ($o in $all) { $ids1[$o.Doc.Id] = 1 }
