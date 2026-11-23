@@ -252,6 +252,12 @@ function Resolve-ReceiptPayment($receiptId,$case,[double]$gross,$payId) {
   if ([math]::Abs([double]$pay.TotalPay - $gross) -gt 0.005) { throw "The payment ($($pay.TotalPay)) must equal the invoice total ($gross): partial linking was not calibrated" }
   $pay
 }
+# Legal's own invoice 503 (issued from the payment of receipt 502) carries the note "<for payment> <method> <from receipt> <num>" (printed on the invoice and copied to the journal) and sets payment.HideInAlert=True (calibrated 22-23.11.2026)
+function Get-LinkNote($rc,$pay) {
+  $names = @{ 0 = 'שיק'; 1 = 'מזומן'; 2 = 'אשראי'; 3 = 'הוראת קבע'; 4 = 'שיק דחוי'; 5 = 'מפקדון'; 6 = 'העברה בנקאית'; 7 = 'דואר'; 8 = 'סחר חליפין'; 9 = 'אפליקציה' }
+  $m = $names[[int]$pay.PayType]; if (-not $m) { $m = '' }
+  "עבור תשלום $m  מתוך קבלה $([int]$rc.InvoiceNum)"
+}
 function Do-LinkReceipt {
   if (-not $Id) { throw '-Id (the produced tax invoice) required' }; if (-not $Receipt) { throw '-Receipt (the produced receipt) required' }
   $r = (Q "SELECT * FROM tblBizInvoice WHERE InvoiceID=$Id").Rows
@@ -259,11 +265,22 @@ function Do-LinkReceipt {
   if ([int]$inv.InvoiceTypeID -ne 1) { throw 'Only a tax invoice (type 1) is linked to a receipt (a tax invoice/receipt already carries its own payment)' }
   if (-not [bool]$inv.IsProduced) { throw 'The invoice is a draft: create it with from_receipt instead' }
   if ([bool](Nz $inv.IsDeleted $false)) { throw 'The invoice is cancelled' }
-  if ([int](Nz $inv.InvoiceParentID 0) -gt 0) { throw "The invoice is already linked (parent $($inv.InvoiceParentID))" }
+  if ([int](Nz $inv.InvoiceParentID 0) -gt 0) {
+    # a link made by an earlier version (without the alert flag): only complete it, nothing else changes
+    $pp = @((Q "SELECT PayID,HideInAlert,ParentPayID FROM tblBizPayments WHERE PayID=$([int](Nz $inv.InvoiceParentPayID 0))").Rows)
+    if ($inv.InvoiceParentID -eq $Receipt -and $pp.Count -eq 1 -and [int]$pp[0].ParentPayID -eq $Id -and -not [bool]$pp[0].HideInAlert) {
+      Do-Update 'tblBizPayments' ([ordered]@{ HideInAlert = $true }) 'PayID' ([int]$pp[0].PayID)
+      $script:Out['invoiceId'] = $Id; $script:Out['receiptId'] = $Receipt; $script:Out['payId'] = [int]$pp[0].PayID; $script:Out['amount'] = 0
+      Say '[NOTE] the link already existed; only the alert flag of the receipt payment (HideInAlert) was set, like Legal does.'
+      return
+    }
+    throw "The invoice is already linked (parent $($inv.InvoiceParentID))"
+  }
   if ([double](Nz $inv.IvaDep 0) -gt 0) { throw 'Linking a deposit document was not calibrated' }
   if ([int](Nz (Q "SELECT COUNT(*) AS n FROM tblBizInvoice WHERE InvoiceParentID=$Id AND InvoiceTypeID=2").Rows[0].n 0) -gt 0) { throw 'The invoice is credited' }
   $case = Get-CaseInfo ([int]$inv.CaseID)
   $pay = Resolve-ReceiptPayment $Receipt $case ([double]$inv.TotalSub) $PayId
+  Do-Update 'tblBizPayments' ([ordered]@{ HideInAlert = $true }) 'PayID' ([int]$pay.PayID)
   Do-Update 'tblBizInvoice' ([ordered]@{ InvoiceParentID = $Receipt; InvoiceParentPayID = [int]$pay.PayID }) 'InvoiceID' $Id
   Do-Update 'tblBizPayments' ([ordered]@{ ParentPayID = $Id }) 'PayID' ([int]$pay.PayID)
   $script:Out['invoiceId'] = $Id; $script:Out['receiptId'] = $Receipt; $script:Out['payId'] = [int]$pay.PayID; $script:Out['amount'] = [double]$pay.TotalPay
@@ -288,8 +305,9 @@ function Do-NewDraft($kind) {
       if ($Receipt) {
         $pay = Resolve-ReceiptPayment $Receipt $case $calc.Gross $PayId
         $script:LinkPayId = [int]$pay.PayID
+        if (-not $Notes) { $script:Notes = (Get-LinkNote (Q "SELECT InvoiceNum FROM tblBizInvoice WHERE InvoiceID=$Receipt").Rows[0] $pay) }
         $newId = New-InvoiceDraft 1 $case $when $calc @() $Receipt ([int]$pay.PayID)
-        Do-Update 'tblBizPayments' ([ordered]@{ ParentPayID = $newId }) 'PayID' ([int]$pay.PayID)
+        Do-Update 'tblBizPayments' ([ordered]@{ ParentPayID = $newId; HideInAlert = $true }) 'PayID' ([int]$pay.PayID)
         $script:Out['linkedReceipt'] = $Receipt; $script:Out['linkedPayId'] = [int]$pay.PayID
         Say '[NOTE] the draft is created already linked to the receipt payment (like Legal issuing an invoice from a receipt payment): the invoice stays unpaid itself (TotalPay 0) and produces as settled by the receipt.'
       } else {

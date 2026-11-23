@@ -146,6 +146,11 @@ $pay3 = [int](One "SELECT PayID FROM tblBizPayments WHERE InvoiceID=$rc3")
 $o = Run 'LinkReceipt' @('-Id',$inv3,'-Receipt',$rc3,'-Apply')
 T 'LinkReceipt links a produced invoice to the receipt payment (three fields) and verifies' (($o -match '\[VERIFY\].*-> OK') -and ([int](One "SELECT InvoiceParentID FROM tblBizInvoice WHERE InvoiceID=$inv3") -eq $rc3) -and ([int](One "SELECT InvoiceParentPayID FROM tblBizInvoice WHERE InvoiceID=$inv3") -eq $pay3) -and ([int](One "SELECT ParentPayID FROM tblBizPayments WHERE PayID=$pay3") -eq $inv3))
 T 'LinkReceipt leaves amounts and journal alone' (([double](One "SELECT TotalSub FROM tblBizInvoice WHERE InvoiceID=$inv3") -eq 118) -and ([double](One "SELECT TotalPay FROM tblBizInvoice WHERE InvoiceID=$inv3") -eq 0) -and ([int](One "SELECT COUNT(*) FROM tblBizFinanceJournal WHERE HeshbonitID=$inv3") -eq 0))
+T 'from_receipt: the receipt payment is flagged HideInAlert and the invoice carries the "for payment ... from receipt N" note like Legal' (([bool](One "SELECT HideInAlert FROM tblBizPayments WHERE PayID=$pay1")) -and ([string](One "SELECT InvoiceNotes FROM tblBizInvoice WHERE InvoiceID=$inv1") -like '*900*'))
+T 'LinkReceipt flags the payment HideInAlert' ([bool](One "SELECT HideInAlert FROM tblBizPayments WHERE PayID=$pay3"))
+Exec "UPDATE tblBizPayments SET HideInAlert=False WHERE PayID=$pay3"
+$o = Run 'LinkReceipt' @('-Id',$inv3,'-Receipt',$rc3,'-Apply')
+T 'LinkReceipt on an existing link (made without the flag) only sets the alert flag' (($o -match '\[VERIFY\].*-> OK') -and ([bool](One "SELECT HideInAlert FROM tblBizPayments WHERE PayID=$pay3")))
 $o = Run 'LinkReceipt' @('-Id',$inv3,'-Receipt',$rc3,'-Apply')
 T 'LinkReceipt twice is refused' ($o -match '\[ERROR\].*already linked')
 
