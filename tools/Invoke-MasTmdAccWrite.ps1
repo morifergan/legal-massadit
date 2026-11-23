@@ -368,7 +368,7 @@ function Do-DeleteDraft {
   Do-Delete 'tblBizPayments' 'InvoiceID' $Id
   Do-Delete 'tblBizInvoice' 'InvoiceID' $Id
   $script:Out['deleted'] = $Id; $script:Out['paymentsDeleted'] = $pc
-  Say '[WARN] how Legal records a deleted draft (tblBankDeletes) was not calibrated; this removes the invoice row and its payment rows only.'
+  Say '[NOTE] Legal deletes a draft the same way: the invoice row is removed and nothing else is written (calibrated 23.11.2026, tax invoice draft without payments). Drafts with payment rows: the payment rows are removed with the draft (not compared with Legal).'
 }
 function Verify-Draft {
   if (-not $script:Out['invoiceId'] -or $script:Out['invoiceId'] -lt 0) { return }
