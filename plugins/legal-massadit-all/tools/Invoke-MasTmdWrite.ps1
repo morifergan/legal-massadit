@@ -37,6 +37,7 @@
     SetSide -Side <CaseSideID> -Fields <json>   edits a side of a case
     AddCaseContact -Case <id> -CustomerId <id> [-Text <role>]   links a customer/contact to the case with a role note (tblCaseCust: ccCustomerID + ccNotes = "תפקיד") = the contacts / additional parties of the case screen
     SetCaseContact -Contact <ccID> [-CustomerId <id>] [-Text <role>]   changes the customer or the role note of such a link (empty -Text clears the note)
+    NetDocs [-Case <id>] [-From yyyy-MM-dd] [-To yyyy-MM-dd] [-NetType decision,judgment,motion,response,pleading,protocol,notice,mail,other]   READ-ONLY: court documents received from Net HaMishpat (tblCaseNet + acts of kind 57), classified, with filing side, judge, motion no., and flags for acts without a title (with a suggested title); without -Case: every case
     FindCustomer -Name <text>                   READ-ONLY: finds customers/contacts by name, ID number, phone, e-mail or city
     GetCustomer (-CustomerId <id> | -Case <id>) READ-ONLY: every field of the customer (tblCustomer), the empty ones listed, and the customer's cases
     SetCustomer -CustomerId <id> -Fields <json>  edits / adds / clears customer details (JSON object column -> value; null or empty clears); shows old -> new; ChangeDate is updated; name changes need -AllowRename
@@ -47,8 +48,8 @@
 #>
 [CmdletBinding()]
 param(
-  [Parameter(Mandatory)][ValidateSet('ListKinds','ListAllKinds','Query','SetKind','NewVersion','LinkVersion','GetCustomer','FindCustomer','SetCustomer','NewCustomer','Find','Info','AddEvent','AddDocument','Rename','Move','Delete','NewCase','NewSubfolder','RenameFolder','SetStatus','CloseCase','ReopenCase','ListStatuses','FindStatus','AddStatus','RemoveStatus','ListStages','SetStage','DeleteFlow','ShowPaths','SetRoot','ScanClientFolder','OrganizeCase','SetCase','AddSide','SetSide','AddCaseContact','SetCaseContact','AccEnv')][string]$Action,
-  [string]$Source, [string]$PlanFile, [int]$Side, [int]$Contact,
+  [Parameter(Mandatory)][ValidateSet('ListKinds','ListAllKinds','Query','SetKind','NewVersion','LinkVersion','GetCustomer','FindCustomer','SetCustomer','NewCustomer','Find','Info','AddEvent','AddDocument','Rename','Move','Delete','NewCase','NewSubfolder','RenameFolder','SetStatus','CloseCase','ReopenCase','ListStatuses','FindStatus','AddStatus','RemoveStatus','ListStages','SetStage','DeleteFlow','ShowPaths','SetRoot','ScanClientFolder','OrganizeCase','SetCase','AddSide','SetSide','AddCaseContact','SetCaseContact','AccEnv','NetDocs')][string]$Action,
+  [string]$Source, [string]$PlanFile, [string]$From, [string]$To, [string]$NetType, [int]$Side, [int]$Contact,
   [int]$Case, [int]$Act, [int]$ToCase, [string]$Name, [string]$Sql, [int]$MaxRows = 200, [int]$Child, [string]$Fields, [string]$FieldsB64, [switch]$AllowRename,
   [string]$Kind, [string]$Text, [string]$NewText, [string]$Date, [string]$Start, [string]$End,
   [string]$File, [string]$Amount, [int]$Color,
@@ -283,6 +284,156 @@ function Do-Info {
     $vm = ''; $aid = [int]$_.ActID; if ($vermap.ContainsKey($aid)) { $vm += " [old version -> newer act $($vermap[$aid])]" }; if ($verparent.ContainsKey($aid)) { $vm += " [newer version of act $($verparent[$aid])]" }; if ("$(Nz $_.ActDocNum '')") { $vm += " [doc no. $($_.ActDocNum)]" }
     Say ("  {0} | {1} {2} | {3:yyyy-MM-dd} | {4} | {5}{6}" -f $_.ActID,$_.ActKindID,(Get-KindName $_.ActKindID).Name,(Nz $_.ActDueDate (Get-Date '2000-01-01')),(("$($_.ActTeur)" -replace "\r?\n",' ⏎ ')),$f,$vm)
   }
+  $nn = [int](Q "SELECT COUNT(*) AS n FROM tblCaseAct WHERE CaseID=$Case AND (ActKindID=57 OR InputUser='נטהמשפט')").Rows[0].n
+  if ($nn -gt 0) { Say "Net HaMishpat (נט המשפט): $nn act(s) of kind 57 in this folder; NetDocs -Case $($ch.Root.CaseID) lists every court document of the case classified (decision / judgment / motion / response / pleading), with the filing side, the judge and the acts without a title." }
+}
+
+# ---------------- Net HaMishpat (נט המשפט) ----------------
+# Legal downloads the court documents of a case from Net HaMishpat into tblCaseNet (one row per court item) and saves each file as an act
+# of kind 57 "נט המשפט" (InputUser 'נטהמשפט', Lsender = the filing side, ActDueDate = the court date), whose title (ActTeur) is often empty.
+# tblCaseNet: CaseID = the ROOT case; ActID = the act (0 = no file in Legal); NetDate = court date; NetNotes = the Net description
+# ("בקשה של תובע 1 ...", "החלטה על בקשה של נתבע 1 ...", "פסק דין שניתנה ע'י ..."); NetType (tblBankCaseNet) 1 motion/decision, 4 pleading, 5 decision;
+# NetDocTypeID 60 motion, 71 decision on a motion, 73 judgment, 379 response, 4 statement of claim, 27 statement of defence, 103 pleading attachment;
+# NetNum = motion number in the case; DecSigner = the judge; DocStatus -1 = not downloaded / cancelled. The same decision can appear twice (NetType 1 and 5, same NetDocID).
+$script:NetCats = [ordered]@{ judgment = 'פסק דין'; decision = 'החלטה'; motion = 'בקשה'; response = 'תגובה/תשובה'; pleading = 'כתב טענות'; protocol = 'פרוטוקול'; notice = 'הודעת מזכירות'; mail = 'הודעת דוא"ל מנט המשפט'; other = 'מסמך בית משפט (לא מסווג)' }
+function Get-NetCategory([int]$dt, [int]$nt, [string]$text) {
+  switch ($dt) { 73 { return 'judgment' } 71 { return 'decision' } 60 { return 'motion' } 379 { return 'response' } 4 { return 'pleading' } 27 { return 'pleading' } 103 { return 'pleading' } }
+  $t = "$text".Trim()
+  if ($t -match '^פסק\s*דין') { return 'judgment' }
+  if ($nt -eq 5) { return 'decision' }
+  if ($nt -eq 4) { return 'pleading' }
+  if ($t -match 'Net_hamishpat|^מייל') { if ($t -match 'פסק\s*דין') { return 'judgment' }; if ($t -match 'החלטה') { return 'decision' }; return 'mail' }
+  if ($t -match 'פרוטוקול') { return 'protocol' }
+  if ($t -match 'הודעת\s*מזכירות') { return 'notice' }
+  if ($t -match '^החלטה|שניתנה\s+ע') { return 'decision' }
+  if ($t -match 'כתב\s*(תביעה|הגנה|תשובה|בי-דין)|תצהיר\s*עדות') { return 'pleading' }
+  if ($t -match '^(תגובה|תשובה)') { return 'response' }
+  if ($t -match '^(בקשה|הודעה)') { return 'motion' }
+  'other'
+}
+function Get-NetSide([string]$text, [string]$lsender, [int]$dt) {
+  $m = [regex]::Match("$text", '(?:של|מטעם)\s+ה?((?:תובע|נתבע|מבקש|משיב|צד\s*ג)(?:ת|ים|ות)?)\s*(\d*)')
+  if ($m.Success) { return ("$($m.Groups[1].Value) $($m.Groups[2].Value)").Trim() }
+  if ($dt -eq 4) { return 'תובע' }; if ($dt -eq 27) { return 'נתבע' }
+  "$lsender".Trim()
+}
+function Get-NetJudge([string]$signer, [string]$text) {
+  if ("$signer".Trim()) { return "$signer".Trim() }
+  $m = [regex]::Match("$text", "ע['׳`"״]?י\s+([^\(\)–\-\d]+)")
+  if ($m.Success) { return ($m.Groups[1].Value -replace '\s{2,}', ' ').Trim() }
+  ''
+}
+function Get-NetScope($id) {
+  $ids = New-Object System.Collections.ArrayList; [void]$ids.Add([int]$id); $front = @([int]$id); $n = 0
+  while ($front.Count -gt 0 -and $n -lt 12) {
+    $rows = (Q ("SELECT CaseID FROM tblCase WHERE SueKind=77 AND CaseParentID IN (" + ($front -join ',') + ")")).Rows
+    $front = @(); foreach ($r in $rows) { $c = [int]$r.CaseID; if (-not $ids.Contains($c)) { [void]$ids.Add($c); $front += $c } }; $n++
+  }
+  @($ids)
+}
+function Do-NetDocs {
+  $dFrom = $null; $dTo = $null   # (PowerShell names are case-insensitive: $from would be the -From parameter itself)
+  if ($From) { $dFrom = ParseDate $From }; if ($To) { $dTo = ParseDate $To }
+  $want = @(); if ($NetType) { $want = @("$NetType".ToLower() -split '[,\s]+' | Where-Object { $_ }); foreach ($w in $want) { if (-not $script:NetCats.Contains($w)) { throw "NetType '$w' unknown. Use: $(@($script:NetCats.Keys) -join ', ') (comma-separated)" } } }
+  $rootCache = @{}
+  function RootOf([int]$cid) { if (-not $rootCache.ContainsKey($cid)) { try { $rootCache[$cid] = (Get-Chain $cid).Root } catch { $rootCache[$cid] = $null } }; $rootCache[$cid] }
+  $scopeTxt = 'all cases'
+  if ($Case) {
+    $ch = Get-Chain $Case; $rid = [int]$ch.Root.CaseID; $scope = @(Get-NetScope $rid)
+    $scopeTxt = "case $rid $("$($ch.Root.CaseCustName)".Trim()) (root + $($scope.Count - 1) sub-folder(s))"
+    $inList = $scope -join ','
+    $netRows = (Q "SELECT * FROM tblCaseNet WHERE CaseID IN ($inList)").Rows
+    $actWhere = "CaseID IN ($inList)"
+  } else {
+    $netRows = (Q 'SELECT * FROM tblCaseNet').Rows
+    $actWhere = '1=1'
+  }
+  # 1. court items from tblCaseNet, merged by NetDocID
+  $items = [ordered]@{}
+  foreach ($r in $netRows) {
+    $key = "$(Nz $r.NetDocID '')"; if (-not $key -or $key -eq '0') { $key = "net$($r.NetID)" }
+    $notes = ("$(Nz $r.NetNotes '')" -replace '\s{2,}', ' ').Trim()
+    if (-not $items.Contains($key)) { $items[$key] = [pscustomobject]@{ Root = [int](Nz $r.CaseID 0); Date = (Nz $r.NetDate $null); Notes = ''; Dt = 0; Nt = [int](Nz $r.NetType 0); Num = 0; Signer = ''; ActID = 0; Status = -1; Net = $true } }
+    $it = $items[$key]
+    if (-not $it.Notes -and $notes) { $it.Notes = $notes }
+    $dt = [int](Nz $r.NetDocTypeID 0); if ($dt -gt 1 -and $it.Dt -le 1) { $it.Dt = $dt } elseif ($it.Dt -eq 0) { $it.Dt = $dt }
+    if ([int](Nz $r.NetType 0) -ne 5) { $it.Nt = [int](Nz $r.NetType 0) }
+    $nu = [int](Nz $r.NetNum 0); if ($nu -gt 0) { $it.Num = $nu }
+    if ("$(Nz $r.DecSigner '')".Trim()) { $it.Signer = "$($r.DecSigner)".Trim() }
+    if ([int](Nz $r.ActID 0) -gt 0) { $it.ActID = [int]$r.ActID }
+    if ([int](Nz $r.DocStatus -1) -gt $it.Status) { $it.Status = [int](Nz $r.DocStatus -1) }
+  }
+  # 2. the acts: kind 57, created by the Net import, or linked from tblCaseNet (even if their kind was changed since)
+  $linked = @($items.Values | Where-Object { $_.ActID -gt 0 } | ForEach-Object { $_.ActID })
+  $aw = "(ActKindID=57 OR InputUser='נטהמשפט'" + $(if ($linked.Count) { " OR ActID IN (" + ($linked -join ',') + ")" } else { '' }) + ")"
+  $acts = @{}
+  foreach ($a in (Q "SELECT ActID,CaseID,ActKindID,ActTeur,DocPath,Lsender,InputUser,ActDate,ActDueDate FROM tblCaseAct WHERE $actWhere AND $aw").Rows) { $acts[[int]$a.ActID] = $a }
+  $byAct = @{}; foreach ($k in $items.Keys) { if ($items[$k].ActID -gt 0) { $byAct[$items[$k].ActID] = $k } }
+  foreach ($aid in @($acts.Keys)) {
+    if ($byAct.ContainsKey($aid)) { continue }
+    $a = $acts[$aid]; $rt = RootOf ([int]$a.CaseID)
+    $items["act$aid"] = [pscustomobject]@{ Root = $(if ($rt) { [int]$rt.CaseID } else { [int]$a.CaseID }); Date = (Nz $a.ActDueDate (Nz $a.ActDate $null)); Notes = ''; Dt = 0; Nt = 0; Num = 0; Signer = ''; ActID = $aid; Status = 1; Net = $false }
+  }
+  # 3. classify, flag, filter
+  $list = New-Object System.Collections.ArrayList
+  foreach ($it in $items.Values) {
+    $a = $null; if ($it.ActID -gt 0 -and $acts.ContainsKey($it.ActID)) { $a = $acts[$it.ActID] }
+    elseif ($it.ActID -gt 0) { $ar = (Q "SELECT ActID,CaseID,ActKindID,ActTeur,DocPath,Lsender,InputUser,ActDate,ActDueDate FROM tblCaseAct WHERE ActID=$($it.ActID)").Rows; if ($ar.Count) { $a = $ar[0] } }
+    if ($Case -and $a -and -not ($scope -contains [int]$a.CaseID) -and -not ($scope -contains $it.Root)) { continue }
+    $title = $(if ($a) { ("$(Nz $a.ActTeur '')" -replace '\s{2,}', ' ').Trim() } else { '' })
+    $basis = $(if ($it.Notes) { $it.Notes } else { $title })
+    $cat = Get-NetCategory $it.Dt $it.Nt $basis
+    if ($cat -eq 'other' -and $title -and $it.Notes) { $cat = Get-NetCategory 0 0 $title }
+    if ($want.Count -and -not ($want -contains $cat -or ($cat -eq 'judgment' -and $want -contains 'decision'))) { continue }
+    $d = $it.Date; if ($null -eq $d -and $a) { $d = Nz $a.ActDueDate (Nz $a.ActDate $null) }
+    if ($dFrom -and $d -and ([datetime]$d).Date -lt $dFrom) { continue }; if ($dTo -and $d -and ([datetime]$d).Date -gt $dTo) { continue }
+    $side = Get-NetSide $basis $(if ($a) { "$(Nz $a.Lsender '')" } else { '' }) $it.Dt
+    if ($cat -in 'decision', 'judgment' -and -not ($it.Notes -match 'על\s+בקשה\s+של')) { $side = '' }   # whose motion: only from the Net description, never from a typed title
+    $judge = $(if ($cat -in 'decision', 'judgment') { Get-NetJudge $it.Signer $basis } else { '' })
+    $flags = @()
+    if (-not $a) { $flags += $(if ($it.Status -lt 0) { 'NOT IN LEGAL (not downloaded / cancelled in Net)' } else { 'NOT IN LEGAL (no act)' }) }
+    else {
+      if (-not $title) { $flags += 'NO TITLE' } elseif ($title -match '^(מסמך|\d+$)') { $flags += 'GENERIC TITLE' }
+      elseif ($it.Net) {
+        # the title was typed by hand (or by OCR): say so when it names another type than the Net record
+        $tc = Get-NetCategory 0 0 $title; $ok = @{ decision = @('decision', 'notice', 'protocol', 'mail', 'other'); judgment = @('judgment', 'mail', 'other'); motion = @('motion', 'response', 'notice', 'other'); response = @('response', 'motion', 'other'); pleading = @('pleading', 'other') }
+        if ($ok.ContainsKey($cat) -and -not ($ok[$cat] -contains $tc)) { $flags += "TYPE CHECK: title looks like $($script:NetCats[$tc]), Net says $($script:NetCats[$cat])" }
+      }
+      $dp = "$(Nz $a.DocPath '')"; if (-not $dp) { $flags += 'NO FILE' } elseif (-not (FExists (Resolve-DocPath $dp))) { $flags += 'FILE MISSING' }
+      if ([int]$a.ActKindID -ne 57) { $flags += "kind $($a.ActKindID) (changed from 57)" }
+      if ($it.Net -and $it.Status -lt 0) { $flags += 'cancelled/inactive in Net' }
+      if (-not $it.Net) { $flags += 'no Net record (kind 57 only)' }
+    }
+    $sugg = ''
+    if ($a -and ($flags -contains 'NO TITLE' -or $flags -contains 'GENERIC TITLE' -or @($flags | Where-Object { "$_" -like 'TYPE CHECK*' }).Count)) {
+      $s = $(if ($it.Notes) { $it.Notes } else { $script:NetCats[$cat] + $(if ($judge) { " שניתנה ע״י $judge" } else { '' }) })
+      if ($judge -and $s -notmatch [regex]::Escape($judge)) { $s += " – $judge" }
+      $s = ($s -replace "ע'י", 'ע״י' -replace "'", '׳').Trim()
+      if ($d) { $s += " " + ([datetime]$d).ToString('dd.MM.yyyy') }
+      $sugg = $s
+    }
+    [void]$list.Add([pscustomobject]@{ Root = $it.Root; Date = $d; Cat = $cat; Side = $side; Judge = $judge; Num = $it.Num; Act = $a; Title = $title; Notes = $it.Notes; Flags = $flags; Sugg = $sugg })
+  }
+  Say "Net HaMishpat documents (נט המשפט) | $scopeTxt$(if ($dFrom) { " | from $($dFrom.ToString('yyyy-MM-dd'))" })$(if ($dTo) { " | to $($dTo.ToString('yyyy-MM-dd'))" })$(if ($want.Count) { " | type: $($want -join ',')" })"
+  Say 'Source: tblCaseNet (Legal''s Net HaMishpat download: date, description, motion no., judge) + the acts of kind 57 "נט המשפט". Date = court date.'
+  Say 'Line: date | type | side (filer; for a decision: whose motion) | judge | motion no. | ActID (folder case) | title in Legal | Net description | flags'
+  $shown = 0; $cap = [math]::Min([math]::Max($MaxRows, 1), 1000)
+  foreach ($g in ($list | Group-Object Root | Sort-Object { [int]$_.Name })) {
+    $rt = RootOf ([int]$g.Name); $cnt = $g.Group | Group-Object Cat
+    Say ("[CASE] {0} | num {1} | {2} | {3} item(s): {4}" -f $g.Name, $(if ($rt) { $rt.CaseNum } else { '' }), $(if ($rt) { "$($rt.CaseCustName)".Trim() } else { '' }), $g.Count, (($cnt | ForEach-Object { "$($script:NetCats[$_.Name]) $($_.Count)" }) -join ', '))
+    foreach ($x in ($g.Group | Sort-Object @{ e = { if ($_.Date) { [datetime]$_.Date } else { [datetime]::MaxValue } } }, @{ e = { if ($_.Act) { [int]$_.Act.ActID } else { 0 } } })) {
+      if ($shown -ge $cap) { break }
+      $side = $x.Side; if ($side -and $x.Cat -in 'decision', 'judgment') { $side = "על בקשת $side" }
+      $where = $(if ($x.Act) { "act $($x.Act.ActID)$(if ([int]$x.Act.CaseID -ne [int]$g.Name) { " (folder case $($x.Act.CaseID))" })" } else { 'no act' })
+      Say ("  {0} | {1} | {2} | {3} | {4} | {5} | {6} | {7}{8}" -f $(if ($x.Date) { ([datetime]$x.Date).ToString('yyyy-MM-dd') } else { '----------' }), $script:NetCats[$x.Cat], $side, $x.Judge, $(if ($x.Num -gt 0) { "בקשה $($x.Num)" } else { '' }), $where, $(if ($x.Title) { $x.Title } else { '(none)' }), $x.Notes, $(if ($x.Flags.Count) { ' | [' + ($x.Flags -join '; ') + ']' } else { '' }))
+      if ($x.Sugg) { Say "      suggested title: $($x.Sugg)" }
+      $shown++
+    }
+  }
+  if ($list.Count -gt $shown) { Say "[MORE] $($list.Count - $shown) item(s) not shown (max_rows $cap): narrow with case / from / to / net_type" }
+  $tot = $list | Group-Object Cat
+  Say ("[SUMMARY] {0} item(s){1} | no title {2} | generic title {3} | type check {6} | not in Legal {4} | file missing {5}" -f $list.Count, $(if ($tot) { ' | ' + (($tot | ForEach-Object { "$($script:NetCats[$_.Name]) $($_.Count)" }) -join ', ') } else { '' }), @($list | Where-Object { $_.Flags -contains 'NO TITLE' }).Count, @($list | Where-Object { $_.Flags -contains 'GENERIC TITLE' }).Count, @($list | Where-Object { -not $_.Act }).Count, @($list | Where-Object { $_.Flags -contains 'FILE MISSING' -or $_.Flags -contains 'NO FILE' }).Count, @($list | Where-Object { @($_.Flags | Where-Object { "$_" -like 'TYPE CHECK*' }).Count }).Count)
+  if (@($list | Where-Object { $_.Sugg }).Count) { Say '[HINT] acts without a title, with a generic one or with a TYPE CHECK show a suggested title from the Net record (check the PDF before renaming a TYPE CHECK act); rename them with Rename / OrganizeCase (SetKind is not needed: kind 57 is the right kind for court documents).' }
 }
 function Do-AddEvent {
   if (-not $Case) { throw '-Case required' }; if (-not $Text) { throw '-Text required' }
@@ -655,6 +806,7 @@ function Do-ListAllKinds {
     if ($script:Templates.ContainsKey($id)) { $sup = "AddEvent ($($script:Templates[$id].Type))" }
     elseif ($id -eq 1 -or $id -eq 2) { $sup = 'AddDocument' }
     elseif ($id -eq 54) { $sup = 'document version (parent link not supported yet)' }
+    elseif ($id -eq 57) { $sup = 'court document from Net HaMishpat: list and classify with NetDocs; Rename / Move / SetKind' }
     elseif ((Is-Calendar $id)) { $sup = 'AddEvent (generic template, untested)' }
     else { $sup = 'AddDocument (like an outgoing letter, untested) / SetKind' }
     Say ("  {0,-3} | {1,-22} | group {2,-3} | app {3,-3} | colour {4} | {5}" -f $id,("$($r.ActKindTeur)".Trim()),(Nz $r.ActKindSugID ''),(Nz $r.AppTypeID ''),(Nz $r.ActKindColor ''),$sup)
@@ -1349,10 +1501,10 @@ try {
     $script:Conn.Close(); Remove-SimCopy
     exit 0
   }
-  if ($Action -eq 'Query' -or $Action -eq 'ScanClientFolder') { Open-Db -ReadOnly } else { Open-Db }
-  $readOnly = $Action -in 'ListKinds','ListAllKinds','Query','GetCustomer','FindCustomer','Find','Info','ListStatuses','FindStatus','ListStages','ScanClientFolder'
+  if ($Action -in 'Query','ScanClientFolder','NetDocs') { Open-Db -ReadOnly } else { Open-Db }
+  $readOnly = $Action -in 'NetDocs','ListKinds','ListAllKinds','Query','GetCustomer','FindCustomer','Find','Info','ListStatuses','FindStatus','ListStages','ScanClientFolder'
   if ($readOnly) {
-    switch ($Action) { 'ScanClientFolder' { Do-ScanClientFolder } 'ListStages' { Do-ListStages } 'ListKinds' { Do-ListKinds } 'ListAllKinds' { Do-ListAllKinds } 'Query' { Do-Query } 'Find' { Do-Find } 'Info' { Do-Info } 'ListStatuses' { Do-ListStatuses } 'FindStatus' { Do-FindStatus } 'GetCustomer' { Do-GetCustomer } 'FindCustomer' { Do-FindCustomer } }
+    switch ($Action) { 'NetDocs' { Do-NetDocs } 'ScanClientFolder' { Do-ScanClientFolder } 'ListStages' { Do-ListStages } 'ListKinds' { Do-ListKinds } 'ListAllKinds' { Do-ListAllKinds } 'Query' { Do-Query } 'Find' { Do-Find } 'Info' { Do-Info } 'ListStatuses' { Do-ListStatuses } 'FindStatus' { Do-FindStatus } 'GetCustomer' { Do-GetCustomer } 'FindCustomer' { Do-FindCustomer } }
     $script:Conn.Close(); exit 0
   }
   if ($script:Apply) { [void](Backup-Db); $script:Tx = $script:Conn.BeginTransaction() } else { Say '[DRY-RUN] nothing will be written. Add -Apply to execute.' }

@@ -1,15 +1,15 @@
 {
-  "name": "legal-massadit-marketplace",
-  "description": "Marketplace of the Legal-Massadit plugin: work with the Legal (Hebrew: ליגל) case-management software from Claude.",
-  "owner": {
-    "name": "morifergan"
-  },
-  "plugins": [
-    {
-      "name": "legal-massadit-all",
-      "source": "./plugins/legal-massadit-all",
-      "description": "Work with the Legal (ליגל) law-office case-management software from Claude: clients and customer details, cases, calendar events, documents, document versions, sub-folders and statuses, with preview, approval, automatic backup and verification. One-file variant: includes the Legal-Connector extension package.",
-      "version": "1.2.0"
-    }
-  ]
+    "name":  "legal-massadit-marketplace",
+    "description":  "Marketplace of the Legal-Massadit plugin: work with the Legal (Hebrew: ליגל) case-management software from Claude.",
+    "owner":  {
+                  "name":  "morifergan"
+              },
+    "plugins":  [
+                    {
+                        "name":  "legal-massadit-all",
+                        "source":  "./plugins/legal-massadit-all",
+                        "description":  "Work with the Legal (ליגל) law-office case-management software from Claude: clients and customer details, cases, calendar events, documents, document versions, sub-folders and statuses, with preview, approval, automatic backup and verification. One-file variant: includes the Legal-Connector extension package.",
+                        "version":  "1.3.0"
+                    }
+                ]
 }

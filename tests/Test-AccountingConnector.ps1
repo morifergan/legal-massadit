@@ -43,6 +43,7 @@ try {
   $re = @($rd.inputSchema.properties.action.enum); $pe = @($pv.inputSchema.properties.action.enum)
   T 'schema: accounting read actions listed, and the old ones kept' (($re -contains 'AccReport') -and ($re -contains 'AccFind') -and ($re -contains 'Find') -and ($re -contains 'ScanClientFolder'))
   T 'schema: accounting write actions listed, and the old ones kept' (($pe -contains 'NewDealInvoice') -and ($pe -contains 'DeleteDraft') -and ($pe -contains 'AddEvent') -and ($pe -contains 'OrganizeCase'))
+  T 'schema: NetDocs (Net HaMishpat documents) is a read action with from / to / net_type' (($re -contains 'NetDocs') -and ($pe -notcontains 'NetDocs') -and ($rd.inputSchema.properties.net_type.type -eq 'string') -and ($rd.inputSchema.properties.from.type -eq 'string') -and ("$($rd.description)" -match 'NetDocs'))
   T 'schema: items and payments are arrays, report is an enum' (($rd.inputSchema.properties.items.type -eq 'array') -and ($rd.inputSchema.properties.payments.type -eq 'array') -and (@($rd.inputSchema.properties.report.enum) -contains 'debtors'))
 
   $r = Call 'legal_setup_status' @{}
