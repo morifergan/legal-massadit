@@ -331,6 +331,10 @@ function Get-NetScope($id) {
   }
   @($ids)
 }
+function Get-FileMd5([string]$p) {   # .NET only (no Get-FileHash): works even when the PowerShell utility module is not loaded
+  $md5 = [Security.Cryptography.MD5]::Create(); $fs = $null
+  try { $fs = [IO.File]::Open($p, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite); [BitConverter]::ToString($md5.ComputeHash($fs)) } finally { if ($fs) { $fs.Dispose() }; $md5.Dispose() }
+}
 function Do-NetDocs {
   $dFrom = $null; $dTo = $null   # (PowerShell names are case-insensitive: $from would be the -From parameter itself)
   if ($From) { $dFrom = ParseDate $From }; if ($To) { $dTo = ParseDate $To }
@@ -415,14 +419,14 @@ function Do-NetDocs {
     [void]$list.Add([pscustomobject]@{ Root = $it.Root; Date = $d; Cat = $cat; Side = $side; Judge = $judge; Num = $it.Num; Act = $a; Title = $title; Notes = $it.Notes; Flags = $flags; Sugg = $sugg; Net = $it.Net; DupOf = 0 })
   }
   # 3b. exact duplicates among the court documents of the scope: same size first, then the same MD5 (the hash is computed only when the sizes match)
-  $dupOf = @{}
+  $dupOf = @{}; $dupErr = New-Object System.Collections.ArrayList
   $sized = New-Object System.Collections.ArrayList
   foreach ($x in @($list | Where-Object { $_.Act -and [int]$_.Act.ActKindID -ne 54 -and "$(Nz $_.Act.DocPath '')" })) {
-    try { $fp = Resolve-DocPath "$($x.Act.DocPath)"; if (FExists $fp) { $len = (Get-Item -LiteralPath $fp -ErrorAction Stop).Length; if ($len -gt 0) { [void]$sized.Add([pscustomobject]@{ X = $x; Path = $fp; Len = $len }) } } } catch { }
+    try { $fp = Resolve-DocPath "$($x.Act.DocPath)"; if (FExists $fp) { $len = ([IO.FileInfo]$fp).Length; if ($len -gt 0) { [void]$sized.Add([pscustomobject]@{ X = $x; Path = $fp; Len = $len }) } } } catch { [void]$dupErr.Add("act $($x.Act.ActID): $($_.Exception.Message)") }
   }
   foreach ($sg in @($sized | Group-Object Len | Where-Object { $_.Count -gt 1 })) {
     $byHash = @{}
-    foreach ($m in $sg.Group) { try { $hh = (Get-FileHash -LiteralPath $m.Path -Algorithm MD5).Hash } catch { continue }; if (-not $byHash.ContainsKey($hh)) { $byHash[$hh] = New-Object System.Collections.ArrayList }; [void]$byHash[$hh].Add($m) }
+    foreach ($m in $sg.Group) { try { $hh = Get-FileMd5 $m.Path } catch { [void]$dupErr.Add("act $($m.X.Act.ActID): $($_.Exception.Message)"); continue }; if (-not $byHash.ContainsKey($hh)) { $byHash[$hh] = New-Object System.Collections.ArrayList }; [void]$byHash[$hh].Add($m) }
     foreach ($grp in $byHash.Values) {
       if (@($grp | ForEach-Object { "$($_.Path)".ToLower() } | Select-Object -Unique).Count -lt 2) { continue }   # two acts pointing at one file are not copies
       # the original: the act that has a Net record; if both or neither have one, the lower ActID
@@ -452,6 +456,7 @@ function Do-NetDocs {
   $tot = $list | Group-Object Cat
   Say ("[SUMMARY] {0} item(s){1} | no title {2} | generic title {3} | type check {6} | not in Legal {4} | file missing {5} | duplicates {7}" -f $list.Count, $(if ($tot) { ' | ' + (($tot | ForEach-Object { "$($script:NetCats[$_.Name]) $($_.Count)" }) -join ', ') } else { '' }), @($list | Where-Object { $_.Flags -contains 'NO TITLE' }).Count, @($list | Where-Object { $_.Flags -contains 'GENERIC TITLE' }).Count, @($list | Where-Object { -not $_.Act }).Count, @($list | Where-Object { $_.Flags -contains 'FILE MISSING' -or $_.Flags -contains 'NO FILE' }).Count, @($list | Where-Object { @($_.Flags | Where-Object { "$_" -like 'TYPE CHECK*' }).Count }).Count, $dupOf.Count)
   if (@($list | Where-Object { $_.Sugg }).Count) { Say '[HINT] acts without a title, with a generic one or with a TYPE CHECK show a suggested title from the Net record (check the PDF before renaming a TYPE CHECK act); rename them with Rename / OrganizeCase (SetKind is not needed: kind 57 is the right kind for court documents).' }
+  if ($dupErr.Count) { Say "[NOTE] the duplicate check could not read $($dupErr.Count) file(s); first error: $($dupErr[0])" }
   if ($dupOf.Count) { Say '[HINT] "DUPLICATE OF act N" = the same file (size and MD5) as another court document: connect the copy with LinkVersion (never delete it), or use as_plan=true for a ready OrganizeCase plan.' }
   if ($AsPlan) {
     if (-not $Case) { throw '-AsPlan needs -Case (one case at a time)' }
