@@ -163,5 +163,27 @@ T 'temporary receipt draft: type 5, amounts 0, TotalPay 100, one check payment r
 $ps = Join-Path $env:WINDIR 'SysWOW64\WindowsPowerShell\v1.0\powershell.exe'
 $rep = & $ps -NoProfile -File (Join-Path $root 'tools\Invoke-MasTmdAcc.ps1') -Action AccReport -Report control -Db $db 2>&1 | Out-String
 T 'control report runs on the written copy; produced count and draft count agree with SQL' (($rep -match 'drafts \(PowerShell\) vs SQL.*MATCH') -and ($rep -match 'produced docs \(PowerShell\) vs SQL.*MATCH'))
+# 13 NewExpense: release of deposit money = act kind 29 + outgoing payment + journal row 3 (calibrated on five real expenses)
+$om = (Q "SELECT TOP 1 y.FinBookYear AS yr, m.FinBookMonth AS mo FROM tblBizFinanceBookMonth m INNER JOIN tblBizFinanceBookYear y ON m.FinBookYearID=y.FinBookYearID WHERE m.FinBookCloseFlag=False ORDER BY y.FinBookYear DESC, m.FinBookMonth DESC").Rows
+if ($om.Count -eq 0) { Write-Host '[SKIP] NewExpense tests: the scratch copy has no open accounting month' }
+else {
+  $expDate = ('{0}-{1:00}-15' -f [int]$om[0].yr, [int]$om[0].mo)
+  $c0 = @([int](One 'SELECT COUNT(*) FROM tblCaseAct'), [int](One 'SELECT COUNT(*) FROM tblBizPayments'), [int](One 'SELECT COUNT(*) FROM tblBizFinanceJournal'))
+  $o = Run 'NewExpense' @('-Case',$Case,'-Amount','1234.50','-Date',$expDate,'-Notes','expense test','-Kupa',8)
+  $c1 = @([int](One 'SELECT COUNT(*) FROM tblCaseAct'), [int](One 'SELECT COUNT(*) FROM tblBizPayments'), [int](One 'SELECT COUNT(*) FROM tblBizFinanceJournal'))
+  T 'NewExpense dry-run: [PLAN] for the three tables, nothing written' (($o -match '\[PLAN\] INSERT tblCaseAct') -and ($o -match '\[PLAN\] INSERT tblBizPayments') -and ($o -match '\[PLAN\] INSERT tblBizFinanceJournal') -and (($c0 -join ',') -eq ($c1 -join ','))) $o
+  $o = Run 'NewExpense' @('-Case',$Case,'-Amount','1234.50','-Date',$expDate,'-Notes','expense test','-Kupa',8,'-Apply')
+  $c2 = @([int](One 'SELECT COUNT(*) FROM tblCaseAct'), [int](One 'SELECT COUNT(*) FROM tblBizPayments'), [int](One 'SELECT COUNT(*) FROM tblBizFinanceJournal'))
+  T 'NewExpense applied: one row in each of the three tables and the post-write verification passes' (($o -match '\[VERIFY\].*-> OK') -and ($c2[0] -eq $c0[0] + 1) -and ($c2[1] -eq $c0[1] + 1) -and ($c2[2] -eq $c0[2] + 1)) $o
+  $ea = [int](One "SELECT MAX(ActID) FROM tblCaseAct WHERE ActKindID=29")
+  T 'NewExpense: the same amount in act, payment (out, InvoiceID 0, Kupa 8) and journal row 3 (customer in H, card 1 in Z, deposit column)' (([double](One "SELECT BillSum FROM tblCaseAct WHERE ActID=$ea") -eq 1234.5) -and ([double](One "SELECT TotalPay FROM tblBizPayments WHERE ActID=$ea AND InOutFlag=-1 AND InvoiceID=0 AND KupaID=8") -eq 1234.5) -and ([double](One "SELECT AmountTOTAL_DEPOSIT FROM tblBizFinanceJournal WHERE ActID=$ea AND RowTypeID=3 AND ZcardID=1") -eq 1234.5) -and ((One "SELECT JournamNotes FROM tblBizFinanceJournal WHERE ActID=$ea") -match "$ea"))
+  $o = Run 'NewExpense' @('-Case',$Case,'-Amount','-5','-Date',$expDate)
+  T 'NewExpense: a negative amount is refused' ($o -match '\[ERROR\].*positive')
+  $o = Run 'NewExpense' @('-Case',$Case,'-Amount','100','-Date',$expDate,'-Kupa',8,'-PaymentsB64',(B64 @(@{ type = 'transfer'; amount = 99 })))
+  T 'NewExpense: a payment amount that differs from the expense is refused' ($o -match '\[ERROR\].*must equal')
+  $cm = (Q "SELECT TOP 1 y.FinBookYear AS yr, m.FinBookMonth AS mo FROM tblBizFinanceBookMonth m INNER JOIN tblBizFinanceBookYear y ON m.FinBookYearID=y.FinBookYearID WHERE m.FinBookCloseFlag=True ORDER BY y.FinBookYear DESC, m.FinBookMonth DESC").Rows
+  if ($cm.Count) { $o = Run 'NewExpense' @('-Case',$Case,'-Amount','100','-Kupa',8,'-Date',('{0}-{1:00}-10' -f [int]$cm[0].yr, [int]$cm[0].mo)); T 'NewExpense: a date in a closed accounting month is refused' ($o -match '\[ERROR\].*closed') } else { Write-Host '[SKIP] no closed month in the scratch copy' }
+}
+
 Write-Host ("`n{0} passed, {1} failed" -f $script:Pass,$script:Fail)
 if ($script:Fail -gt 0) { exit 1 }

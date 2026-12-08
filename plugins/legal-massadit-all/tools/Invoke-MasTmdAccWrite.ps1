@@ -13,6 +13,7 @@
     DeleteDraft             -Id <draft id>                                deletes a draft created by this tool (never a produced document)
     LinkReceipt             -Id <produced tax invoice> -Receipt <produced receipt> [-PayId n]   link only (InvoiceParentID, InvoiceParentPayID, payment.ParentPayID)
     NextDraftNumber                                                       the next negative draft number
+    NewExpense              -Case <id> -Amount <n> [-Date] [-Notes <title>] [-Payments <one payment>] [-To <payee>] [-Kupa <id>]   release of deposit money (act kind 29 + outgoing payment + journal row 3), written like Legal's own screen
 
   Items   : [{"desc":"text","qty":1,"price":100,"vat":"excl|incl","product":8}]   fees only; a deposit line is {"kind":"deposit","amount":500}
   Payments: [{"type":"cash|transfer|check|credit|standing|postdated|deposit|barter|app|<PayType id>","amount":118,"date":"yyyy-MM-dd","bank":12,"snif":"620","account":"123","num":"1"}]
@@ -21,8 +22,8 @@
 #>
 [CmdletBinding()]
 param(
-  [Parameter(Mandatory)][ValidateSet('NewDealInvoice','NewTaxInvoiceDraft','NewTaxReceiptDraft','NewReceiptDraft','NewDepositReceiptDraft','NewCreditDraft','DeleteDraft','LinkReceipt','NextDraftNumber')][string]$Action,
-  [int]$Case, [int]$Id, [int]$Receipt, [int]$PayId, [switch]$Temporary, [string]$Date, [string]$Notes, [string]$To, [string]$Items, [string]$ItemsB64, [string]$Payments, [string]$PaymentsB64,
+  [Parameter(Mandatory)][ValidateSet('NewDealInvoice','NewTaxInvoiceDraft','NewTaxReceiptDraft','NewReceiptDraft','NewDepositReceiptDraft','NewCreditDraft','DeleteDraft','LinkReceipt','NextDraftNumber','NewExpense')][string]$Action,
+  [int]$Case, [int]$Id, [int]$Receipt, [int]$PayId, [int]$Kupa, [string]$Amount, [switch]$Temporary, [string]$Date, [string]$Notes, [string]$To, [string]$Items, [string]$ItemsB64, [string]$Payments, [string]$PaymentsB64,
   [string]$DbPath, [string]$User = 'AccTool', [switch]$Apply
 )
 if ([Environment]::Is64BitProcess) {
@@ -293,6 +294,84 @@ function Verify-Link {
   Say ("[VERIFY] invoice {0} -> receipt {1} payment {2} | payment.ParentPayID={3} -> {4}" -f $script:Out['invoiceId'],$i.InvoiceParentID,$i.InvoiceParentPayID,$p.ParentPayID,$(if ($ok) { 'OK' } else { 'MISMATCH' }))
   if (-not $ok) { throw 'Post-write verification failed' }
 }
+
+# ---- NewExpense: release of deposit money to / for the client (Legal's "שחרור מפקדון"), calibrated on 5 real expenses (PayType 6, KupaID 8):
+#   1 tblCaseAct      ActKindID 29 "הוצאות", amount in BillCostPerUnit / BillCost / BillSum, BillProductID 27, OutvoiceZcardID = CustomerID
+#   2 tblBizPayments  InOutFlag -1, InvoiceID 0, ActID = the act, TotalPay = amount, KupaID
+#   3 tblBizFinanceJournal  RowTypeID 3, HcardID = CustomerID, ZcardID 1, Amount = AmountTOTAL = AmountTOTAL_DEPOSIT = amount, note "שחרור מפקדון <ActID>"
+function Get-ExpenseKupa {
+  if ($Kupa -gt 0) { return $Kupa }
+  $r = (Q "SELECT KupaID, COUNT(*) AS n FROM tblBizPayments WHERE InOutFlag=-1 AND PayIsDeleted=False AND KupaID>0 GROUP BY KupaID ORDER BY COUNT(*) DESC").Rows
+  if ($r.Count -eq 0) { throw 'There is no earlier outgoing payment to copy the cash box (KupaID) from: pass kupa' }
+  [int]$r[0].KupaID
+}
+function Get-BookMonthId($d) {
+  $y = (Q "SELECT FinBookYearID FROM tblBizFinanceBookYear WHERE FinBookYear=$($d.Year)").Rows
+  if ($y.Count -eq 0) { throw "There is no accounting year $($d.Year) in Legal (tblBizFinanceBookYear)" }
+  $m = (Q "SELECT FinBookMonthID,FinBookCloseFlag FROM tblBizFinanceBookMonth WHERE FinBookYearID=$([int]$y[0].FinBookYearID) AND FinBookMonth=$($d.Month)").Rows
+  if ($m.Count -eq 0) { throw "There is no accounting month $($d.ToString('MM/yyyy')) in Legal" }
+  if ([bool](Nz $m[0].FinBookCloseFlag $false)) { throw "The accounting month $($d.ToString('MM/yyyy')) is closed in Legal: use a date in an open month" }
+  [int]$m[0].FinBookMonthID
+}
+function Get-CaseDepositBalance($caseId) {
+  $dep = [double](Nz (Q "SELECT SUM(TotalSub) AS s FROM tblBizInvoice WHERE InvoiceTypeID=13 AND IsProduced=True AND IsDeleted=False AND CaseID=$caseId").Rows[0].s 0)
+  $out = [double](Nz (Q "SELECT SUM(p.TotalPay) AS s FROM tblBizPayments p INNER JOIN tblCaseAct a ON p.ActID=a.ActID WHERE p.InOutFlag=-1 AND p.PayIsDeleted=False AND a.CaseID=$caseId").Rows[0].s 0)
+  $fee = [double](Nz (Q "SELECT SUM(p.TotalPay) AS s FROM tblBizPayments p INNER JOIN tblBizInvoice i ON p.InvoiceID=i.InvoiceID WHERE p.InOutFlag=1 AND p.PayType=5 AND p.PayIsDeleted=False AND i.CaseID=$caseId").Rows[0].s 0)
+  [pscustomobject]@{ Deposits = (Rnd2 $dep); PaidOut = (Rnd2 $out); FeeFromDeposit = (Rnd2 $fee); Balance = (Rnd2 ($dep - $out - $fee)) }
+}
+function Do-NewExpense {
+  if (-not $Case) { throw '-Case required' }
+  $case = Get-CaseInfo $Case; $when = Parse-Date $Date
+  $amt = 0.0; if (-not [double]::TryParse("$Amount", [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$amt)) { throw '-Amount required (a number, e.g. 1500 or 1500.50)' }
+  $amt = Rnd2 $amt; if ($amt -le 0) { throw 'The amount must be positive' }; if ($amt -gt 10000000) { throw 'The amount is above 10,000,000: refused as a probable typing mistake' }
+  $pay = $null; $pl = @(Parse-Payments (Decode-Json $Payments $PaymentsB64 | ForEach-Object { $x = $_; if (-not $x.amount) { $x | Add-Member -NotePropertyName amount -NotePropertyValue $amt -Force }; if (-not $x.date) { $x | Add-Member -NotePropertyName date -NotePropertyValue $when.ToString('yyyy-MM-dd') -Force }; $x }))
+  if ($pl.Count -gt 1) { throw 'One expense = one payment: send the payment details once (type, bank, snif, account, num)' }
+  if ($pl.Count -eq 1) { $pay = $pl[0] } else { $pay = [pscustomobject]@{ PayType = 6; Amount = $amt; Date = $when; Bank = $null; Snif = $null; Account = $null; Num = $null } }
+  if ([math]::Abs($pay.Amount - $amt) -gt 0.004) { throw 'The payment amount must equal the expense amount' }
+  $kupa = Get-ExpenseKupa; $bm = Get-BookMonthId $when
+  $bal = Get-CaseDepositBalance $case.CaseID
+  Say ("[DEPOSIT] case {0}: deposit receipts {1} - paid out {2} - fee taken from the deposit {3} = balance {4}; after this expense {5}" -f $case.CaseID,$bal.Deposits,$bal.PaidOut,$bal.FeeFromDeposit,$bal.Balance,(Rnd2 ($bal.Balance - $amt)))
+  if ($bal.Balance - $amt -lt -0.005) { Say '[WARN] this expense is larger than the deposit balance of the case: check the case with AccCase before approving.' }
+  if (-not "$Notes".Trim()) { Say '[NOTE] no description (notes): the expense is written without a title, like some of the existing ones.' }
+  $to = $(if ($To) { $To } else { "$($case.Pname) $($case.Lname)".Trim() })
+  $act = [ordered]@{
+    CaseID = $case.CaseID; ActKindID = 29; ActDate = $when; Lsender = $User; LReciver = $to; ActTeur = "$Notes".Trim(); HdocID = 0; ActDueDate = $when
+    ActWorkHour = 0; ActReportedWorkHour = 0; ActDoneFlag = $false; ActVisibleTask = $false; InputUser = $User; ContactID = 0
+    BillProductID = 27; BillUnits = 1; BillUnitsWorked = 0; BillUnitsPR = 1; BillCostPerUnit = $amt; BillCost = $amt; BillSum = $amt; BillCoinID = 1; BillUnitID = 0; BillSlipID = 0
+    BillFlag = $false; BillFinalFlag = $false; BillIvaValue = 0; Bpostponed = $false; FlowID = 0; FlowAlertFlag = $false; FlowAlertBefore = 0; FlowAdvancor = $false; ActAlarm = $false
+    LinkActID = 0; ActProcFlag = 7; OutvoiceDate = $when; OutvoiceZcardID = $case.CustomerID; ActENUM = 0; PleaseLevel = 0; CourtID = 0; LocationID = 0; BillFlagPayed = $false
+    ActColor = 0; ActFolderID = 0; PreviewUpdate = $false; ActCatalogID = 0; CancelBook = $false; BillPikadonIN = 0; IsPrivate = 0; BillPayID = 0; BillBookmark = $false; CaseIDParent = 0
+  }
+  $actId = Do-Insert 'tblCaseAct' $act
+  $pr = [ordered]@{
+    InvoiceID = 0; ActID = $actId; PaySlipID = 0; InOutFlag = -1; PayType = $pay.PayType; CheckDate = $pay.Date; TotalPay = $amt
+    msgSentFlag = $false; FirmBankID = 0; PayToCardID = 0; ParentPayID = 0; PayIsDeleted = $false; HideInAlert = $false; HideFuturePay = $false; PayForID = 0; HfkID = 0
+    KupaID = $kupa; KupaID_Prev = 0; OtherID = 0; KupaID_DepSrc = 0; KupaID_MoveSrc = 0; IsMultyExpence = $false; IsMultyBookID = 0; TotalPayCoin = 0; CoinID = 0; CoinRate = 0
+  }
+  if ($pay.Num) { $pr['CheckNum'] = "$($pay.Num)" }
+  if ($pay.Bank) { $pr['CheckBank'] = [int]$pay.Bank } else { $pr['CheckBank'] = 0 }
+  if ($pay.Snif) { $pr['CheckSnif'] = "$($pay.Snif)" }
+  if ($pay.Account) { $pr['CheckBankNum'] = "$($pay.Account)" }
+  $payId = Do-Insert 'tblBizPayments' $pr
+  $jr = [ordered]@{
+    FinBookSubID = 0; FinBookID = 0; FinBookMonthID = $bm; ActID = $actId; HeshbonitID = 0; RefInvoiceID = 0; RowTypeID = 3; ProductID = 27; JournalDate = $when; JournalNum = 1; JournalCode = 0
+    HcardID = $case.CustomerID; ZcardID = 1; JournamNotes = "שחרור מפקדון $actId"
+    Amount = $amt; AmountIvaExampled = 0; AmountIVA = 0; AmountTOTAL = $amt; PinDate = $when; ValueDate = $when
+    Amount_DEPOSIT = 0; AmountIVA_DEPOSIT = 0; AmountTOTAL_DEPOSIT = $amt; Amount_WORK = 0; AmountIVA_WORK = 0; AmountTOTAL_WORK = 0; BankPinNum = 0; BankPinID = 0; Amount_EXPANCE = 0
+    JournalIsDeleted = $false; Amount_EXP = 0; AmountIVA_EXP = 0; AmountTOTAL_EXP = 0; Amount_NOTR = 0; AmountIVA_NOTR = 0; AmountTOTAL_NOTR = 0; Amount_OTHER = 0; AmountIVA_OTHER = 0; AmountTOTAL_OTHER = 0; AmountForIva0 = 0
+  }
+  $jid = Do-Insert 'tblBizFinanceJournal' $jr
+  $script:Out['actId'] = $actId; $script:Out['payId'] = $payId; $script:Out['journalId'] = $jid; $script:Out['amount'] = $amt; $script:Out['date'] = $when.ToString('yyyy-MM-dd'); $script:Out['case'] = $case.CaseID
+}
+function Verify-Expense {
+  $a = (Q "SELECT ActKindID,CaseID,BillCost,BillSum,BillCostPerUnit FROM tblCaseAct WHERE ActID=$($script:Out['actId'])").Rows
+  $p = (Q "SELECT InOutFlag,TotalPay,ActID,PayIsDeleted FROM tblBizPayments WHERE PayID=$($script:Out['payId'])").Rows
+  $j = (Q "SELECT RowTypeID,Amount,AmountTOTAL,AmountTOTAL_DEPOSIT,ActID,HcardID FROM tblBizFinanceJournal WHERE FinJournalID=$($script:Out['journalId'])").Rows
+  $amt = [double]$script:Out['amount']
+  $ok = ($a.Count -eq 1) -and ($p.Count -eq 1) -and ($j.Count -eq 1) -and [int]$a[0].ActKindID -eq 29 -and [math]::Abs([double]$a[0].BillCost - $amt) -lt 0.005 -and [math]::Abs([double]$a[0].BillSum - $amt) -lt 0.005 -and [int]$p[0].InOutFlag -eq -1 -and [math]::Abs([double]$p[0].TotalPay - $amt) -lt 0.005 -and [int]$p[0].ActID -eq [int]$script:Out['actId'] -and [int]$j[0].RowTypeID -eq 3 -and [math]::Abs([double]$j[0].AmountTOTAL - $amt) -lt 0.005 -and [math]::Abs([double]$j[0].AmountTOTAL_DEPOSIT - $amt) -lt 0.005 -and [int]$j[0].ActID -eq [int]$script:Out['actId']
+  Say ("[VERIFY] expense act {0} | payment {1} (out) | journal {2} (row 3) | amount {3} in all three -> {4}" -f $script:Out['actId'],$script:Out['payId'],$script:Out['journalId'],$amt,$(if ($ok) { 'OK' } else { 'MISMATCH' }))
+  if (-not $ok) { throw 'Post-write verification failed' }
+}
 function Do-NewDraft($kind) {
   if (-not $Case) { throw '-Case required' }
   $case = Get-CaseInfo $Case; $rate = Get-VatRate; $when = Parse-Date $Date
@@ -399,11 +478,12 @@ try {
     'NewCreditDraft' { Do-NewCreditDraft }
     'DeleteDraft' { Do-DeleteDraft }
     'LinkReceipt' { Do-LinkReceipt }
+    'NewExpense' { Do-NewExpense }
     default { Do-NewDraft $Action }
   }
   if (-not $script:Apply -and $script:Out.Count -gt 0) { Say ("[SUMMARY] $Action : " + (($script:Out.Keys | Where-Object { $_ -notin 'invoiceId','slipId','acts' } | ForEach-Object { "$_=$($script:Out[$_])" }) -join '; ')) }
   if ($script:Apply) {
-    if ($Action -eq 'NewDealInvoice') { Verify-Deal } elseif ($Action -eq 'LinkReceipt') { Verify-Link } elseif ($Action -ne 'DeleteDraft' -and $Action -ne 'NextDraftNumber') { Verify-Draft }
+    if ($Action -eq 'NewDealInvoice') { Verify-Deal } elseif ($Action -eq 'LinkReceipt') { Verify-Link } elseif ($Action -eq 'NewExpense') { Verify-Expense } elseif ($Action -ne 'DeleteDraft' -and $Action -ne 'NextDraftNumber') { Verify-Draft }
     $script:Tx.Commit(); $script:Tx = $null
     $o = [ordered]@{ time = (Get-Date).ToString('s'); action = $Action; applied = $true; db = $DbPath }
     foreach ($k in $script:Out.Keys) { $o[$k] = $script:Out[$k] }
