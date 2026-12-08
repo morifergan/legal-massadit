@@ -408,15 +408,16 @@ function Do-NetDocs {
       if ($it.Net -and $it.Status -lt 0) { $flags += 'cancelled/inactive in Net' }
       if (-not $it.Net) { $flags += 'no Net record (kind 57 only)' }
     }
-    $sugg = ''
-    if ($a -and ($flags -contains 'NO TITLE' -or $flags -contains 'GENERIC TITLE' -or @($flags | Where-Object { "$_" -like 'TYPE CHECK*' }).Count)) {
+    $sugg = ''; $cand = ''   # $cand = the title the Net record suggests (also for acts with a title: used to repair a cut or doubled title)
+    if ($a) {
       $s = $(if ($it.Notes) { $it.Notes } else { $script:NetCats[$cat] + $(if ($judge) { " שניתנה ע״י $judge" } else { '' }) })
       if ($judge -and $s -notmatch [regex]::Escape($judge)) { $s += " – $judge" }
       $s = ($s -replace "ע'י", 'ע״י' -replace "'", '׳' -replace 'פסק דין שניתנה', 'פסק דין שניתן').Trim()
       if ($d) { $s += " " + ([datetime]$d).ToString('dd.MM.yyyy') }
-      $sugg = $s
+      $cand = $s
+      if ($flags -contains 'NO TITLE' -or $flags -contains 'GENERIC TITLE' -or @($flags | Where-Object { "$_" -like 'TYPE CHECK*' }).Count) { $sugg = $s }
     }
-    [void]$list.Add([pscustomobject]@{ Root = $it.Root; Date = $d; Cat = $cat; Side = $side; Judge = $judge; Num = $it.Num; Act = $a; Title = $title; Notes = $it.Notes; Flags = $flags; Sugg = $sugg; Net = $it.Net; DupOf = 0 })
+    [void]$list.Add([pscustomobject]@{ Root = $it.Root; Date = $d; Cat = $cat; Side = $side; Judge = $judge; Num = $it.Num; Act = $a; Title = $title; Notes = $it.Notes; Flags = $flags; Sugg = $sugg; Cand = $cand; Net = $it.Net; DupOf = 0 })
   }
   # 3b. exact duplicates among the court documents of the scope: same size first, then the same MD5 (the hash is computed only when the sizes match)
   $dupOf = @{}; $dupErr = New-Object System.Collections.ArrayList
@@ -476,12 +477,26 @@ function Do-NetDocs {
       if ($x.DupOf) { [void]$steps.Add([ordered]@{ op = 'LinkVersion'; act = $aid; child = [int]$x.DupOf }); continue }
       if (-not $x.Net -or $x.Cat -eq 'other') { continue }            # no Net record / unclassified: no safe title
       if (@($x.Flags | Where-Object { "$_" -like 'TYPE CHECK*' }).Count -and -not ($x.Flags -contains 'NO TITLE' -or $x.Flags -contains 'GENERIC TITLE')) { continue }   # TYPE CHECK needs a look at the PDF
-      if (($x.Flags -contains 'NO TITLE' -or $x.Flags -contains 'GENERIC TITLE') -and $x.Sugg) {
-        $t = "$($x.Sugg)"
+      $base = ''
+      if (($x.Flags -contains 'NO TITLE' -or $x.Flags -contains 'GENERIC TITLE') -and $x.Sugg) { $base = "$($x.Sugg)" }
+      elseif ($cust -and $x.Cand -and "$($x.Title)") {
+        # repair a title Legal cut at 99 characters (the client suffix is lost) or one that carries the client name twice
+        $ttl = "$($x.Title)"; $twice = ([regex]::Matches($ttl, [regex]::Escape($cust))).Count -ge 2
+        if (($ttl.Length -ge 90 -and -not $ttl.EndsWith($cust)) -or $twice) { $base = "$($x.Cand)" }
+      }
+      if ($base) {
+        $t = $base
         if ($cust) {   # the Net text may already carry the client name (either order): remove it, then add the suffix once
           foreach ($nm in @($cust, $custRev)) { if ($nm) { $t = $t -replace [regex]::Escape($nm), '' } }
           $t = ($t -replace '\s*[–-]\s*[–-]\s*', ' – ' -replace '\s*[–-]\s*$', '' -replace '\s{2,}', ' ').Trim()
-          $t = "$t – $cust"
+          # Legal keeps 99 characters of a title: shorten the description (the part before the first " – "), never the client suffix
+          $tail = " – $cust"; $limit = 99 - $tail.Length
+          if ($t.Length -gt $limit) {
+            $i = $t.IndexOf(' – ')
+            if ($i -gt 0) { $head = $t.Substring(0, $i); $rest = $t.Substring($i); $room = $limit - $rest.Length; if ($room -ge 20) { $head = $head.Substring(0, [math]::Min($head.Length, $room)); $head = ($head -replace '\s+\S*$', '').Trim(); $t = $head + $rest } }
+            if ($t.Length -gt $limit) { $t = $t.Substring(0, $limit).Trim() }
+          }
+          $t = "$t$tail"
         } else { $t = ($t -replace '\s{2,}', ' ').Trim() }
         [void]$steps.Add([ordered]@{ op = 'Rename'; act = $aid; text = $t })
       }

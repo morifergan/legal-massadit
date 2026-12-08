@@ -9,7 +9,7 @@
                         "name":  "legal-massadit-all",
                         "source":  "./plugins/legal-massadit-all",
                         "description":  "Work with the Legal (ליגל) law-office case-management software from Claude: clients and customer details, cases, calendar events, documents, document versions, sub-folders and statuses, with preview, approval, automatic backup and verification. One-file variant: includes the Legal-Connector extension package.",
-                        "version":  "1.4.2"
+                        "version":  "1.4.3"
                     }
                 ]
 }
