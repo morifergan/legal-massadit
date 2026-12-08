@@ -461,8 +461,14 @@ function Do-NetDocs {
   if ($AsPlan) {
     if (-not $Case) { throw '-AsPlan needs -Case (one case at a time)' }
     $steps = New-Object System.Collections.ArrayList
-    # client name for the title suffix, as the existing titles write it: "<Pname> <Lname>" (verified on case 22: "נידאל אבו עביד"; the same order as Get-Client)
-    $cust = ''; try { $cr = (Q "SELECT Pname,Lname FROM tblCustomer WHERE CustomerID=$($ch.Root.CustomerID)").Rows; if ($cr.Count) { $cust = ("$(Nz $cr[0].Pname '') $(Nz $cr[0].Lname '')").Trim() } } catch { }
+    # client name for the title suffix: the one the case's EXISTING titles already end with ("<text> – <name>"; the name order differs between cases, so it is read from the titles),
+    # falling back to "<Pname> <Lname>" when fewer than two titles agree
+    $suf = @{}
+    foreach ($x in $list) { if ($x.Act -and "$($x.Title)") { $mm = [regex]::Match("$($x.Title)", '\s[–-]\s([^–]+?)\s*$'); if ($mm.Success) { $k = ($mm.Groups[1].Value -replace '\s{2,}', ' ').Trim(); if ($k.Length -ge 3 -and $k -notmatch '\d{1,2}[./-]\d{1,2}[./-]\d{2,4}') { $suf[$k] = 1 + [int]$suf[$k] } } } }
+    $cust = ''; $best = @($suf.GetEnumerator() | Sort-Object { $_.Value } -Descending | Select-Object -First 1)
+    if ($best.Count -and [int]$best[0].Value -ge 2) { $cust = "$($best[0].Key)" }
+    else { try { $cr = (Q "SELECT Pname,Lname FROM tblCustomer WHERE CustomerID=$($ch.Root.CustomerID)").Rows; if ($cr.Count) { $cust = (("$(Nz $cr[0].Pname '') $(Nz $cr[0].Lname '')") -replace '\s{2,}', ' ').Trim() } } catch { } }
+    $w = @($cust -split '\s+' | Where-Object { $_ }); [array]::Reverse($w); $custRev = $w -join ' '
     $pleadFolder = 0; try { $pf = @((Q ("SELECT CaseID,CaseSubject FROM tblCase WHERE SueKind=77 AND CaseID IN ($inList)")).Rows | Where-Object { "$($_.CaseSubject)".Trim() -eq 'כתבי טענות והליכים' }); if ($pf.Count -eq 1) { $pleadFolder = [int]$pf[0].CaseID } } catch { }
     foreach ($x in ($list | Sort-Object { if ($_.Act) { [int]$_.Act.ActID } else { 0 } })) {
       if (-not $x.Act) { continue }                                   # NOT IN LEGAL: nothing to write
@@ -471,7 +477,12 @@ function Do-NetDocs {
       if (-not $x.Net -or $x.Cat -eq 'other') { continue }            # no Net record / unclassified: no safe title
       if (@($x.Flags | Where-Object { "$_" -like 'TYPE CHECK*' }).Count -and -not ($x.Flags -contains 'NO TITLE' -or $x.Flags -contains 'GENERIC TITLE')) { continue }   # TYPE CHECK needs a look at the PDF
       if (($x.Flags -contains 'NO TITLE' -or $x.Flags -contains 'GENERIC TITLE') -and $x.Sugg) {
-        $t = $x.Sugg; if ($cust -and $t -notmatch [regex]::Escape($cust)) { $t = "$t – $cust" }
+        $t = "$($x.Sugg)"
+        if ($cust) {   # the Net text may already carry the client name (either order): remove it, then add the suffix once
+          foreach ($nm in @($cust, $custRev)) { if ($nm) { $t = $t -replace [regex]::Escape($nm), '' } }
+          $t = ($t -replace '\s*[–-]\s*[–-]\s*', ' – ' -replace '\s*[–-]\s*$', '' -replace '\s{2,}', ' ').Trim()
+          $t = "$t – $cust"
+        } else { $t = ($t -replace '\s{2,}', ' ').Trim() }
         [void]$steps.Add([ordered]@{ op = 'Rename'; act = $aid; text = $t })
       }
       if ($pleadFolder -and [int]$x.Act.CaseID -ne $pleadFolder) { [void]$steps.Add([ordered]@{ op = 'Move'; act = $aid; to = $pleadFolder }) }

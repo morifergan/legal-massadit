@@ -4,7 +4,7 @@
   Do NOT install it together with the Legal-Connector extension (the tools would be duplicated).
       powershell -NoProfile -File "<...>\db-tools\Build-Plugin-OneFile.ps1" [-Version 1.1.1] [-OutDir <folder>]
 #>
-param([string]$Version = '1.4.1', [string]$OutDir = (Join-Path $PSScriptRoot 'dist'), [ValidateSet('DEV','PROD')][string]$Flavor = 'DEV', [string]$DevDb = 'C:\Timin\db-tools\work\MasTmd-acc-cal.mdb', [string]$AllowCases = '')
+param([string]$Version = '1.4.2', [string]$OutDir = (Join-Path $PSScriptRoot 'dist'), [ValidateSet('DEV','PROD')][string]$Flavor = 'DEV', [string]$DevDb = 'C:\Timin\db-tools\work\MasTmd-acc-cal.mdb', [string]$AllowCases = '')
 $ErrorActionPreference = 'Stop'
 $here = $PSScriptRoot; $src = Join-Path $here 'plugin-src'
 $stage = Join-Path $OutDir '_stage-all'; if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
